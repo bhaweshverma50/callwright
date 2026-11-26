@@ -90,8 +90,10 @@ occupied="$(printf '%s' "$rooms_json" | grep -Eo '"num_?[pP]articipants": *[0-9]
 [ "$occupied" -eq 0 ] || busy "$occupied LiveKit room(s) with participants"
 
 # 2. arq queue and jobs in progress.
-queued="$(redis_cli ZCARD arq:queue)" || busy "Redis unavailable"
-[[ "$queued" =~ ^[0-9]+$ ]] || busy "unexpected arq:queue answer: $queued"
+# arq enqueues its cron runs here as "cron:*" ids (reap_stuck_calls every 15s), so they are
+# skipped like the in-progress cron keys below; counting them kept the VM up forever.
+queue_ids="$(redis_cli ZRANGE arq:queue 0 -1)" || busy "Redis unavailable"
+queued="$(printf '%s\n' "$queue_ids" | grep -v '^cron:' | grep -c . || true)"
 [ "$queued" -eq 0 ] || busy "$queued job(s) queued"
 in_progress="$(redis_cli --scan --pattern 'arq:in-progress:*')" || busy "Redis unavailable"
 running="$(printf '%s\n' "$in_progress" | grep -v '^arq:in-progress:cron:' | grep -c . || true)"
