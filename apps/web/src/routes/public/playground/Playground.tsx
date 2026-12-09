@@ -1,10 +1,24 @@
-import { BrainCircuit, Captions, CircleAlert, CircleCheck, Ear, Mic, MicOff, Phone, PhoneOff, RotateCcw, UserPlus, Volume2 } from "lucide-react";
+import {
+  BrainCircuit,
+  Captions,
+  CircleAlert,
+  CircleCheck,
+  Ear,
+  LoaderCircle,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  RotateCcw,
+  UserPlus,
+  Volume2,
+} from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { usePublicDemo } from "../../../api/calls";
 import { isApiError } from "../../../api/errors";
-import { WAKE_EXPECTED_MS, inlineWake, useWakeState } from "../../../api/wakeGate";
+import { WAKE_EXPECTED_MS, WAKE_TIMEOUT_MS, inlineWake, resetWake, useWakeState } from "../../../api/wakeGate";
 import { Button, FlowChain, LatencyChip, OnAir, Waveform, cn, focusRing, type FlowNode } from "../../../components";
 import { RingingPhone, isRinging, useRingback } from "../../../webCall/ringing";
 import { useWebCall } from "../../../webCall/useWebCall";
@@ -20,6 +34,10 @@ import { useStackRate } from "../../../api/pricing";
 
 /** Demo calls end here even if the agent's own limit is longer. */
 const MAX_CALL_MS = 120_000;
+/** Past this the first load is a cold start, and the console says so. */
+const COLD_HINT_MS = 3_000;
+/** The first load gives up here unless the wake gate is still starting the servers. */
+const LOAD_TIMEOUT_MS = 45_000;
 
 const NODES: FlowNode[] = [
   { key: "caller", label: "You", icon: <Mic aria-hidden /> },
@@ -67,10 +85,122 @@ function demoProblem(e: unknown): CallProblem | undefined {
 export function Playground({ className }: { className?: string }) {
   const demo = usePublicDemo();
   const scenarios = useMemo(() => SCENARIOS.filter((s) => demo.data?.agents.includes(s.key)), [demo.data]);
+  const wake = useWakeState();
+  const waking = wake.status === "waking";
+  const [startedAt, setStartedAt] = useState(() => Date.now());
+  const [sample, setSample] = useState(false);
+  const loading = demo.isPending || (demo.isError && demo.isFetching);
+  const now = useNow(loading);
+  const elapsed = Math.max(0, now - startedAt);
+  const timedOut = loading && elapsed > (waking ? WAKE_TIMEOUT_MS + 5_000 : LOAD_TIMEOUT_MS);
 
-  if (demo.isPending) return <ConsoleFrame className={className} />;
+  // While loading this console shows the server wake-up, so the full-page overlay stays away.
+  useEffect(() => (loading ? inlineWake.claim() : undefined), [loading]);
+
+  const retry = () => {
+    resetWake();
+    setStartedAt(Date.now());
+    void demo.refetch();
+  };
+
+  if (sample) return <LiveCall className={className} />;
+  if (timedOut || (demo.isError && !demo.isFetching))
+    return (
+      <ConsoleFrame className={className}>
+        <LoadFailed timedOut={timedOut} onRetry={retry} onSample={() => setSample(true)} />
+      </ConsoleFrame>
+    );
+  if (loading)
+    return (
+      <ConsoleFrame className={className}>
+        <Starting elapsed={elapsed} waking={waking} startedAt={waking ? wake.startedAt : startedAt} />
+      </ConsoleFrame>
+    );
   if (scenarios.length === 0) return <LiveCall className={className} />;
   return <PlaygroundConsole scenarios={scenarios} className={className} />;
+}
+
+function useNow(active: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [active]);
+  return now;
+}
+
+function WakeBar({ startedAt, now }: { startedAt: number; now: number }) {
+  const progress = Math.min(0.95, Math.max(0, now - startedAt) / WAKE_EXPECTED_MS);
+  return (
+    <div className="h-1.5 overflow-hidden rounded-full bg-console-2" aria-hidden>
+      <motion.div
+        className="h-full rounded-full bg-[linear-gradient(90deg,var(--heat-1),var(--heat-2)_60%,var(--heat-3))]"
+        animate={{ width: `${Math.round(progress * 100)}%` }}
+        transition={{ duration: 0.5, ease: "linear" }}
+      />
+    </div>
+  );
+}
+
+/** First load of the demo list: a spinner, then the cold-start explanation and progress. */
+function Starting({ elapsed, waking, startedAt }: { elapsed: number; waking: boolean; startedAt: number }) {
+  const cold = waking || elapsed >= COLD_HINT_MS;
+  return (
+    <div className="flex flex-1 flex-col justify-center gap-5 px-5 py-5" role="status" aria-live="polite">
+      <p className="flex items-center gap-2.5 text-[15px] font-medium text-console-fg">
+        <LoaderCircle className="size-[18px] text-[#b9b2ff] motion-safe:animate-spin" aria-hidden />
+        {cold ? "Waking the server from a cold start" : "Connecting to Callwright"}
+      </p>
+      <AnimatePresence initial={false}>
+        {cold && (
+          <motion.div
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            className="flex flex-col gap-4"
+          >
+            <p className="max-w-[42ch] text-[14px] leading-relaxed text-console-fg-2">
+              The servers sleep when nobody is calling, so the first visit can take up to a minute. The playground opens on its own once they answer.
+            </p>
+            <WakeBar startedAt={startedAt} now={startedAt + elapsed} />
+            <p className="font-mono text-[12px] text-console-fg-2 tnum">{mss(elapsed)} elapsed</p>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+function LoadFailed({ timedOut, onRetry, onSample }: { timedOut: boolean; onRetry: () => void; onSample: () => void }) {
+  return (
+    <div role="alert" className="flex flex-1 flex-col justify-center gap-3 px-5 py-5">
+      <p className="flex items-center gap-2 text-[15px] font-semibold text-console-fg">
+        <CircleAlert className="size-[18px] text-[#ff8fa3]" aria-hidden />
+        {timedOut ? "The server took too long to wake up" : "Couldn't reach the server"}
+      </p>
+      <p className="max-w-[46ch] text-[14px] leading-relaxed text-console-fg-2">
+        {timedOut
+          ? "It may still be starting. Try again in a moment, or watch a recorded sample call meanwhile."
+          : "Something went wrong loading the playground. Try again, or watch a recorded sample call."}
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Button variant="primary" icon={<RotateCcw aria-hidden />} onClick={onRetry}>
+          Try again
+        </Button>
+        <button
+          type="button"
+          onClick={onSample}
+          className={cn(
+            "inline-flex h-10 cursor-pointer items-center rounded-control border border-console-line px-4 text-[14px] font-medium text-console-fg transition-colors hover:bg-console-2",
+            focusRing,
+          )}
+        >
+          Watch a sample call
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function ConsoleFrame({ className, children }: { className?: string; children?: ReactNode }) {
@@ -360,19 +490,12 @@ function Waking({ startedAt }: { startedAt: number }) {
     const t = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(t);
   }, []);
-  const progress = Math.min(0.95, (now - startedAt) / WAKE_EXPECTED_MS);
   return (
     <div className="flex h-full flex-col justify-center gap-4" role="status">
       <p className="max-w-[42ch] text-[15px] leading-relaxed text-console-fg">
         Starting the call servers. They sleep when nobody is calling, so the first call takes about a minute.
       </p>
-      <div className="h-1.5 overflow-hidden rounded-full bg-console-2" aria-hidden>
-        <motion.div
-          className="h-full rounded-full bg-[linear-gradient(90deg,var(--heat-1),var(--heat-2)_60%,var(--heat-3))]"
-          animate={{ width: `${Math.round(progress * 100)}%` }}
-          transition={{ duration: 0.5, ease: "linear" }}
-        />
-      </div>
+      <WakeBar startedAt={startedAt} now={now} />
       <p className="text-[13px] text-console-fg-2">The call starts on its own once they answer. Nothing is charged before it connects.</p>
     </div>
   );
