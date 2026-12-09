@@ -67,6 +67,7 @@ the script is dropped):
 | `STRIPE_MODE=fake`, `ENABLE_FAKE_CHECKOUT=true` | fixed | test checkout (section 6) |
 | `AUTH_AUTO_VERIFY_EMAIL=true` | fixed | demo sign-ups need no email |
 | `WAKE_VM_*` | fixed | API starts the VM |
+| `WAKE_DB_PROJECT`, `WAKE_DB_INSTANCE` | `$PROJECT`, `callwright-pg` (`DB_INSTANCE`) | API starts a stopped Cloud SQL (role `callwrightDbStarter` from `setup`) |
 
 `render-env.sh` on the VM is sticky in the same way: it remembers the images, `LIVEKIT_SIP_HOST`
 and `LAB_PBX` in `.env`, and writes `COMPOSE_PROFILES` so a plain `docker compose up -d` keeps

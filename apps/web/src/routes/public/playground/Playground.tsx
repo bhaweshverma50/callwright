@@ -161,7 +161,7 @@ function Starting({ elapsed, waking, startedAt }: { elapsed: number; waking: boo
             className="flex flex-col gap-4"
           >
             <p className="max-w-[42ch] text-[14px] leading-relaxed text-console-fg-2">
-              The servers sleep when nobody is calling, so the first visit can take up to a minute. The playground opens on its own once they answer.
+              The servers sleep when nobody is calling, so the first visit can take a few minutes. The playground opens on its own once they answer.
             </p>
             <WakeBar startedAt={startedAt} now={startedAt + elapsed} />
             <p className="font-mono text-[12px] text-console-fg-2 tnum">{mss(elapsed)} elapsed</p>
@@ -493,7 +493,7 @@ function Waking({ startedAt }: { startedAt: number }) {
   return (
     <div className="flex h-full flex-col justify-center gap-4" role="status">
       <p className="max-w-[42ch] text-[15px] leading-relaxed text-console-fg">
-        Starting the call servers. They sleep when nobody is calling, so the first call takes about a minute.
+        Starting the call servers. They sleep when nobody is calling, so the first call can take a few minutes.
       </p>
       <WakeBar startedAt={startedAt} now={now} />
       <p className="text-[13px] text-console-fg-2">The call starts on its own once they answer. Nothing is charged before it connects.</p>

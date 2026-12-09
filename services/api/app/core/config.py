@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     wake_vm_project: str | None = None
     wake_vm_zone: str | None = None
     wake_vm_name: str | None = None
+    # The Cloud SQL instance (hosted). When both are set, a failed database connection starts it
+    # through the Cloud SQL Admin API if it is stopped (app/core/db_waker.py).
+    wake_db_project: str | None = None
+    wake_db_instance: str | None = None
 
     # Public URLs
     api_base_url: str = "http://localhost:8100"

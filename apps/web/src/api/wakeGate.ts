@@ -2,7 +2,7 @@
  * Wake gate for the hosted demo. The call servers (Redis, LiveKit, workers) run on a VM that powers
  * off when idle; while it starts, the API answers 503 problem+json `code: waking_up`. The first
  * such response opens the gate: that request is retried with backoff until the API answers
- * something else (about a minute), and every other request waits behind the gate instead of
+ * something else (about a minute; several when the database was asleep too), and every other request waits behind the gate instead of
  * failing on its own. Once the servers answer, waiting requests are sent again. After
  * WAKE_TIMEOUT_MS the gate fails: callers get their 503 and the overlay (WakeOverlay) offers a
  * retry. The overlay reads the state through `useWakeState`.
@@ -12,7 +12,8 @@ import { useSyncExternalStore } from "react";
 export type WakeState =
   { status: "idle" } | { status: "waking"; startedAt: number; attempts: number } | { status: "failed"; startedAt: number; attempts: number };
 
-export const WAKE_TIMEOUT_MS = 180_000;
+/** Gives up here. The database (Cloud SQL) can take ten minutes to start from asleep. */
+export const WAKE_TIMEOUT_MS = 15 * 60_000;
 /** Typical start time, used for the progress bar. */
 export const WAKE_EXPECTED_MS = 75_000;
 
