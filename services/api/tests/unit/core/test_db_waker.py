@@ -24,9 +24,16 @@ class FakeClock:
         return self.now
 
 
-def sqladmin(calls: list[httpx.Request], instance: dict[str, Any]) -> httpx.AsyncClient:
+OPERATIONS_URL = f"{SQLADMIN_API}/projects/callwright-dev/operations"
+
+
+def sqladmin(
+    calls: list[httpx.Request], instance: dict[str, Any], operations: list[dict[str, Any]] | None = None
+) -> httpx.AsyncClient:
     def handler(request: httpx.Request) -> httpx.Response:
         calls.append(request)
+        if str(request.url).startswith(OPERATIONS_URL):
+            return httpx.Response(200, json={"items": operations or []})
         if str(request.url) == METADATA_TOKEN_URL:
             return httpx.Response(200, json={"access_token": "ya29.token"})
         if str(request.url) == INSTANCE_URL:
@@ -39,10 +46,16 @@ def sqladmin(calls: list[httpx.Request], instance: dict[str, Any]) -> httpx.Asyn
 
 
 def waker(
-    calls: list[httpx.Request], instance: dict[str, Any], clock: FakeClock | None = None
+    calls: list[httpx.Request],
+    instance: dict[str, Any],
+    clock: FakeClock | None = None,
+    operations: list[dict[str, Any]] | None = None,
 ) -> CloudSqlWaker:
     return CloudSqlWaker(
-        "callwright-dev", "callwright-pg", http=sqladmin(calls, instance), clock=clock or FakeClock()
+        "callwright-dev",
+        "callwright-pg",
+        http=sqladmin(calls, instance, operations),
+        clock=clock or FakeClock(),
     )
 
 
@@ -121,3 +134,25 @@ async def test_handler_reports_a_running_database_as_unavailable() -> None:
     assert response.status_code == 503
     assert json.loads(bytes(response.body))["code"] == "dependency_unavailable"
     assert not any(c.method == "PATCH" for c in calls)
+
+
+async def test_runnable_with_a_start_still_running_counts_as_starting() -> None:
+    # Cloud SQL reports RUNNABLE minutes before Postgres accepts connections.
+    calls: list[httpx.Request] = []
+    runnable = {"state": "RUNNABLE", "settings": {"activationPolicy": "ALWAYS"}}
+    running_op = [{"operationType": "UPDATE", "status": "RUNNING"}]
+    assert await waker(calls, runnable, operations=running_op).status() == "starting"
+    done_op = [{"operationType": "UPDATE", "status": "DONE"}]
+    assert await waker(calls, runnable, operations=done_op).status() == "running"
+
+
+async def test_a_database_this_process_started_counts_as_starting_for_a_while() -> None:
+    calls: list[httpx.Request] = []
+    clock = FakeClock()
+    w = waker(calls, {"state": "RUNNABLE", "settings": {"activationPolicy": "ALWAYS"}}, clock)
+    w.trigger()
+    await w.wait()
+    clock.now += 60
+    assert await w.status() == "starting"
+    clock.now += 20 * 60
+    assert await w.status() == "running"

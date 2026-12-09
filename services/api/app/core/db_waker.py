@@ -7,8 +7,10 @@ the instance is doing:
 
 * stopped: set the activation policy to ``ALWAYS`` (debounced per process) and answer 503
   ``waking_up``, which the web app's wake gate retries until the database answers;
-* starting (policy ``ALWAYS`` but not ``RUNNABLE`` yet): answer 503 ``waking_up`` without
-  another start call;
+* starting: answer 503 ``waking_up`` without another start call. Starting means policy
+  ``ALWAYS`` and not ``RUNNABLE`` yet, or a start operation still running: Cloud SQL reports
+  ``RUNNABLE`` minutes before Postgres accepts connections (seen on 2026-12-09), or this process
+  started the instance within START_GRACE_S;
 * running or unknown: the outage is something else, answer 503 ``dependency_unavailable``.
 
 Configured with WAKE_DB_PROJECT and WAKE_DB_INSTANCE; unset means no waking (local development).
@@ -38,6 +40,8 @@ SQLADMIN_API = "https://sqladmin.googleapis.com/v1"
 DB_WAKE_RETRY_AFTER_S = 30
 DB_WAKE_DEBOUNCE_S = 60.0
 STATUS_TTL_S = 15.0
+# After this process starts the instance, connection failures count as "still starting" this long.
+START_GRACE_S = 20 * 60.0
 # asyncpg raises the builtin TimeoutError / ConnectionError when it cannot open a connection;
 # SQLAlchemy wraps driver errors in OperationalError / InterfaceError.
 DB_DOWN_ERRORS: tuple[type[Exception], ...] = (
@@ -81,13 +85,15 @@ class CloudSqlWaker:
     def _url(self) -> str:
         return f"{SQLADMIN_API}/projects/{self.project}/instances/{self.instance}"
 
-    async def _call(self, method: str, json: dict[str, object] | None = None) -> httpx.Response:
+    async def _call(
+        self, method: str, json: dict[str, object] | None = None, *, url: str | None = None
+    ) -> httpx.Response:
         client = self._http or httpx.AsyncClient(timeout=10.0)
         try:
             token = await client.get(METADATA_TOKEN_URL, headers={"Metadata-Flavor": "Google"})
             token.raise_for_status()
             headers = {"Authorization": f"Bearer {token.json()['access_token']}"}
-            return await client.request(method, self._url, headers=headers, json=json)
+            return await client.request(method, url or self._url, headers=headers, json=json)
         finally:
             if self._http is None:
                 await client.aclose()
@@ -105,12 +111,35 @@ class CloudSqlWaker:
             body = response.json()
             if body.get("settings", {}).get("activationPolicy") != "ALWAYS":
                 status = "stopped"
+            elif (
+                body.get("state") != "RUNNABLE"
+                or self._started_recently(now)
+                or await self._operation_running()
+            ):
+                status = "starting"
             else:
-                status = "running" if body.get("state") == "RUNNABLE" else "starting"
+                status = "running"
         except (httpx.HTTPError, KeyError, ValueError):
             logger.exception("reading Cloud SQL instance %s failed", self.instance)
         self._status, self._status_at = status, now
         return status
+
+    def _started_recently(self, now: float) -> bool:
+        return self._last_start is not None and now - self._last_start < START_GRACE_S
+
+    async def _operation_running(self) -> bool:
+        """True while an update (a start) of the instance is still pending or running."""
+        url = f"{SQLADMIN_API}/projects/{self.project}/operations"
+        try:
+            response = await self._call("GET", url=f"{url}?instance={self.instance}&maxResults=3")
+            response.raise_for_status()
+            items = response.json().get("items", [])
+        except (httpx.HTTPError, KeyError, ValueError):
+            logger.warning("listing Cloud SQL operations for %s failed", self.instance, exc_info=True)
+            return False
+        return any(
+            op.get("operationType") == "UPDATE" and op.get("status") in ("PENDING", "RUNNING") for op in items
+        )
 
     def trigger(self) -> bool:
         """Schedule a start unless one is running or happened within the debounce window."""
@@ -169,8 +198,6 @@ async def db_down_handler(request: Request, exc: Exception) -> JSONResponse:
     if status in ("stopped", "starting"):
         logger.info("database asleep (%s, %s); waiting for it to start", status, type(exc).__name__)
         return problem_response(db_waking_up(), request)
-    if isinstance(exc, (OperationalError, InterfaceError)):
-        logger.warning("database unreachable (%s)", type(exc).__name__, exc_info=exc)
-        return problem_response(dependency_unavailable(), request)
-    # A builtin timeout or connection error from something other than a sleeping database.
-    raise exc
+    # Running (or unknown) but unreachable: a real outage, or a timeout from another backing service.
+    logger.warning("backing service unreachable (%s, database %s)", type(exc).__name__, status, exc_info=exc)
+    return problem_response(dependency_unavailable(), request)
