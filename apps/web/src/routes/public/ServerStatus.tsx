@@ -71,7 +71,10 @@ export function ServerStatus() {
         <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden />
         Waking the server from a cold start
       </span>
-      <span className="block">It sleeps when nobody is using it, so this can take up to a minute. You can fill in the form meanwhile.</span>
+      <span className="block">
+        It sleeps when nobody is using it, so this usually takes a minute, and several if the database was asleep too. You can fill in the form
+        meanwhile.
+      </span>
     </FormAlert>
   );
 }
@@ -83,7 +86,7 @@ export function SlowHint({ pending }: { pending: boolean }) {
   return (
     <p role="status" className="mt-1 flex items-center gap-2 text-[13px] text-fg-3">
       <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden />
-      Still working. The server may be waking from a cold start, which can take up to a minute.
+      Still working. The server may be waking from a cold start, which can take a few minutes.
     </p>
   );
 }

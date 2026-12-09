@@ -127,6 +127,11 @@ The VM powers itself off after 15 idle minutes and the API starts it again when 
   is ignored), and no API request for 15 minutes (`cw:last_api_activity`, written by the API at
   most every 30 s). When that holds for 15 consecutive minutes it runs `shutdown -h now`. A check
   that cannot be read counts as busy. Nothing happens in the first 10 minutes after boot.
+* Database: just before powering off, the script also stops the Cloud SQL instance
+  (`CW_DB_INSTANCE`, default `callwright-pg`; set it empty to keep the database running). The API
+  starts it again on the first request that cannot reach Postgres (`app/core/db_waker.py`,
+  WAKE_DB_* settings) and answers 503 `waking_up` meanwhile. Starting Cloud SQL from stopped took
+  over ten minutes on 2026-12-09, so the web app's wake gate waits up to 15 minutes.
 * Keep the VM up for maintenance: `sudo touch /opt/callwright/keep-awake` (remove it afterwards).
 * Decisions: `journalctl -t callwright-idle -f` (one line per minute: `busy: ...`,
   `idle for Ns ...`, `powering off`). Try it without powering off:

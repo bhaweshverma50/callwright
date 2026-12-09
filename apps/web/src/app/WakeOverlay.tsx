@@ -7,7 +7,7 @@ import { Button, LogoLoader } from "../components";
 /**
  * Full-page cover while the call servers start (hosted demo: the VM behind the API sleeps when
  * idle). Requests wait at the wake gate meanwhile, so pages underneath do not show errors. Shows
- * progress against the usual start time; after about three minutes it offers a retry.
+ * progress against the usual start time; after WAKE_TIMEOUT_MS it offers a retry.
  */
 export function WakeOverlay() {
   const wake = useWakeState();
@@ -36,7 +36,7 @@ export function WakeOverlay() {
             The call servers did not start
           </h1>
           <p id="wake-text" className="text-[14px] text-fg-2">
-            They usually take about a minute. Try again; if it keeps failing, the servers may be down for maintenance.
+            They usually start in a few minutes. Try again; if it keeps failing, the servers may be down for maintenance.
           </p>
           <Button
             variant="primary"
@@ -69,7 +69,8 @@ export function WakeOverlay() {
           Starting servers
         </h1>
         <p id="wake-text" className="text-[14px] text-fg-2">
-          The call servers sleep when nobody is using them. Starting them takes about a minute; your request continues on its own.
+          The servers sleep when nobody is using them. Starting them usually takes a minute, and several if the database was asleep too; your request
+          continues on its own.
         </p>
         <div
           role="progressbar"

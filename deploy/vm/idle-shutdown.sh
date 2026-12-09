@@ -15,6 +15,11 @@
 # DRY_RUN=1 logs the decision without powering off.
 #
 # The API wakes the VM again on the next request (app/core/vm_waker.py).
+#
+# Before powering off it also stops the Cloud SQL instance (activation policy NEVER) when
+# CW_DB_INSTANCE is set (default callwright-pg; empty turns this off). Nothing else uses the
+# database while the API is idle, and the API starts it again on the next request
+# (app/core/db_waker.py). Needs the VM service account to update the instance.
 set -uo pipefail
 
 CW_DIR="${CW_DIR:-/opt/callwright}"
@@ -24,6 +29,8 @@ BOOT_GRACE_S="${CW_BOOT_GRACE_S:-600}"
 ACTIVITY_LIMIT_S="${CW_ACTIVITY_LIMIT_S:-900}"
 LIVEKIT_HTTP="${CW_LIVEKIT_HTTP:-http://127.0.0.1:7880}"
 KEEP_AWAKE="${CW_KEEP_AWAKE_FILE:-$CW_DIR/keep-awake}"
+DB_INSTANCE="${CW_DB_INSTANCE-callwright-pg}"
+METADATA="http://metadata.google.internal/computeMetadata/v1"
 
 log() { echo "$*"; }
 
@@ -49,6 +56,24 @@ redis_cli() {
   else
     docker compose --project-directory "$CW_DIR" exec -T -e REDISCLI_AUTH="$REDIS_PASSWORD" \
       redis redis-cli --raw "$@"
+  fi
+}
+
+# Sets the Cloud SQL activation policy to NEVER. Failures are logged, never block the power-off.
+stop_database() {
+  [ -n "$DB_INSTANCE" ] || return 0
+  local project token
+  project="$(curl -fsS -m 5 -H 'Metadata-Flavor: Google' "$METADATA/project/project-id")" \
+    || { log "database: no project id, left running"; return 0; }
+  token="$(curl -fsS -m 5 -H 'Metadata-Flavor: Google' "$METADATA/instance/service-accounts/default/token" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')" \
+    || { log "database: no access token, left running"; return 0; }
+  if curl -fsS -m 20 -X PATCH -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    -d '{"settings":{"activationPolicy":"NEVER"}}' \
+    "https://sqladmin.googleapis.com/v1/projects/$project/instances/$DB_INSTANCE" >/dev/null; then
+    log "database: stopping Cloud SQL $DB_INSTANCE"
+  else
+    log "database: could not stop Cloud SQL $DB_INSTANCE, left running"
   fi
 }
 
@@ -121,4 +146,5 @@ if [ "${DRY_RUN:-0}" = "1" ]; then
 fi
 log "idle for ${idle_for}s: powering off"
 rm -f "$STATE_DIR/idle-since"
+stop_database
 /sbin/shutdown -h now

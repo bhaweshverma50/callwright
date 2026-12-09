@@ -44,6 +44,8 @@ SA="$SA_NAME@$PROJECT.iam.gserviceaccount.com"
 VM_NAME="${VM_NAME:-callwright-rtc}"
 VM_ZONE="${VM_ZONE:-asia-south1-a}"
 VM_STARTER_ROLE="callwrightVmStarter"
+DB_INSTANCE="${DB_INSTANCE:-callwright-pg}"
+DB_STARTER_ROLE="callwrightDbStarter"
 WEB_ORIGIN="${WEB_ORIGIN:-https://callwright.bhawesh.dev}"
 LIVEKIT_URL="${LIVEKIT_URL:-wss://rtc.bhawesh.dev}"
 # Homepage playground (app/demo): published agents in the demo workspace (playground@bhawesh.dev,
@@ -164,6 +166,15 @@ step_setup() {
       --permissions compute.instances.start,compute.instances.get --stage GA
   gc compute instances add-iam-policy-binding "$VM_NAME" --zone "$VM_ZONE" \
     --member "serviceAccount:$SA" --role "projects/$PROJECT/roles/$VM_STARTER_ROLE"
+  # Waking the database: read and start (activation policy ALWAYS) the Cloud SQL instance. Cloud
+  # SQL has no instance-level IAM, so the project binding is limited to it by a condition.
+  exists iam roles describe "$DB_STARTER_ROLE" \
+    || gc iam roles create "$DB_STARTER_ROLE" --title "Callwright DB starter" \
+      --description "Start the Callwright Cloud SQL instance on demand" \
+      --permissions cloudsql.instances.get,cloudsql.instances.update --stage GA
+  gc projects add-iam-policy-binding "$PROJECT" --member "serviceAccount:$SA" \
+    --role "projects/$PROJECT/roles/$DB_STARTER_ROLE" --format none \
+    --condition "title=only-$DB_INSTANCE,expression=resource.name == 'projects/$PROJECT/instances/$DB_INSTANCE'"
   # The VM pulls the image for its jobs worker and reads the worker's secrets.
   local vm_sa
   if [ "${DRY_RUN:-0}" = "1" ]; then
@@ -250,6 +261,7 @@ step_api() {
   env+="|STRIPE_MODE=fake|ENABLE_FAKE_CHECKOUT=false|ENABLE_DEV_ROUTES=false"
   env+="|LIVEKIT_MODE=live|LIVEKIT_URL=$LIVEKIT_URL|LIVEKIT_PUBLIC_URL=$LIVEKIT_URL"
   env+="|WAKE_VM_PROJECT=$PROJECT|WAKE_VM_ZONE=$VM_ZONE|WAKE_VM_NAME=$VM_NAME|DB_POOL_SIZE=5"
+  env+="|WAKE_DB_PROJECT=$PROJECT|WAKE_DB_INSTANCE=$DB_INSTANCE"
   # Recordings need the bucket (its key in Secret Manager) and the VM's egress service; without
   # the key calls are admitted with recording off and uploads stay in memory.
   if printf '%s\n' "$optional" | grep -qx S3_ACCESS_KEY_ID; then

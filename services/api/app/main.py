@@ -31,6 +31,7 @@ from app.channels.whatsapp.graph_client import build_graph as build_whatsapp_gra
 from app.core.auth import TokenVerifier
 from app.core.config import Settings, get_settings
 from app.core.db import Database
+from app.core.db_waker import DB_DOWN_ERRORS, CloudSqlWaker, db_down_handler
 from app.core.errors import UnhandledErrorMiddleware, install_error_handlers
 from app.core.feature import Runtime
 from app.core.health import router as health_router
@@ -139,6 +140,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.webhook_http = httpx.AsyncClient(follow_redirects=False)
         app.state.storage = build_store(settings)
         app.state.vm_waker = VmWaker(settings.wake_vm_project, settings.wake_vm_zone, settings.wake_vm_name)
+        app.state.db_waker = CloudSqlWaker(settings.wake_db_project, settings.wake_db_instance)
         app.state.sip = build_sip(settings)
         app.state.whatsapp_graph = build_whatsapp_graph(settings)
         await features.install(
@@ -152,6 +154,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.whatsapp_graph.aclose()
             await app.state.sip.aclose()
             await app.state.vm_waker.aclose()
+            await app.state.db_waker.aclose()
             await app.state.webhook_http.aclose()
             await jobs.aclose()
             await app.state.livekit.aclose()
@@ -170,6 +173,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_error_handlers(app)
     for exc_class in REDIS_DOWN_ERRORS:
         app.add_exception_handler(exc_class, redis_down_handler)
+    for exc_class in DB_DOWN_ERRORS:
+        app.add_exception_handler(exc_class, db_down_handler)
     app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(
         ActivityMarker,
