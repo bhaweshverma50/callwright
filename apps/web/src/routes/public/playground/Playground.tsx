@@ -1,4 +1,18 @@
-import { BrainCircuit, Captions, CircleAlert, CircleCheck, Ear, LoaderCircle, Mic, MicOff, Phone, PhoneOff, RotateCcw, UserPlus, Volume2 } from "lucide-react";
+import {
+  BrainCircuit,
+  Captions,
+  CircleAlert,
+  CircleCheck,
+  Ear,
+  LoaderCircle,
+  Mic,
+  MicOff,
+  Phone,
+  PhoneOff,
+  RotateCcw,
+  UserPlus,
+  Volume2,
+} from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -147,8 +161,7 @@ function Starting({ elapsed, waking, startedAt }: { elapsed: number; waking: boo
             className="flex flex-col gap-4"
           >
             <p className="max-w-[42ch] text-[14px] leading-relaxed text-console-fg-2">
-              The servers sleep when nobody is calling, so the first visit can take up to a minute. The playground opens on its own once they
-              answer.
+              The servers sleep when nobody is calling, so the first visit can take up to a minute. The playground opens on its own once they answer.
             </p>
             <WakeBar startedAt={startedAt} now={startedAt + elapsed} />
             <p className="font-mono text-[12px] text-console-fg-2 tnum">{mss(elapsed)} elapsed</p>
