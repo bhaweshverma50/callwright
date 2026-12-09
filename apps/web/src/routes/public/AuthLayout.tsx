@@ -4,6 +4,7 @@ import { LatencyChip, Logo, Reveal, RevealItem, Waveform, cn, focusRing } from "
 import { formatUsd } from "../../lib/money";
 import { SAMPLE_CALL, SAMPLE_CALL_SECONDS } from "./sampleCall";
 import { useStackRate } from "../../api/pricing";
+import { ServerStatus } from "./ServerStatus";
 
 const TURNS = SAMPLE_CALL.slice(0, 3);
 
@@ -30,7 +31,10 @@ export function AuthLayout({ title, subtitle, children, footer }: { title: strin
                 <p className="mt-3 text-[15px] leading-relaxed text-fg-2">{subtitle}</p>
               </RevealItem>
             )}
-            <RevealItem className="mt-8">{children}</RevealItem>
+            <RevealItem className="mt-8">
+              <ServerStatus />
+              {children}
+            </RevealItem>
             {footer && <RevealItem className="mt-7 text-[14px] text-fg-2">{footer}</RevealItem>}
           </Reveal>
         </main>

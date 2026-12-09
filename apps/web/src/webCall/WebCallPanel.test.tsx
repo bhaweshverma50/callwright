@@ -180,6 +180,22 @@ describe("WebCallPanel", () => {
     expect(hangUp).toHaveBeenCalled();
   });
 
+  it("says the agent did not pick up when the room drops before the agent speaks", async () => {
+    const user = userEvent.setup();
+    const inner = createMockDriver(FAST);
+    const driver: WebCallDriver = {
+      ...inner,
+      connect: async (_s, l) => {
+        l.activity("joining");
+        setTimeout(() => l.ended("connection_lost"), 10); // the agent join timer gave up
+        return { setMuted: async () => {}, hangUp: async () => {} };
+      },
+    };
+    renderPanel({ driver });
+    await user.click(screen.getByRole("button", { name: "Start test call" }));
+    expect(await screen.findByText("The agent did not pick up")).toBeInTheDocument();
+  });
+
   it("sends keypad presses from buttons and the keyboard as DTMF", async () => {
     const user = userEvent.setup();
     const sendDigit = vi.fn(async (_d: string) => {});

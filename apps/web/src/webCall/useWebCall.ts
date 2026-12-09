@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
+  AGENT_NO_ANSWER,
   CONNECTION_FAILED,
   MIC_DENIED,
   MIC_UNAVAILABLE,
@@ -111,6 +112,9 @@ function reducer(s: WebCallState, a: Action): WebCallState {
       return { ...s, phase: "ending" };
     case "ended":
       if (s.phase === "ended") return s;
+      // Dropped before the agent ever spoke: nobody answered, which is a failure, not a call.
+      if (a.reason === "connection_lost" && !s.turns.some((t) => t.who === "agent"))
+        return { ...s, phase: "error", problem: AGENT_NO_ANSWER, levels: SILENT, muted: false };
       return { ...s, phase: "ended", endReason: a.reason, endedAt: a.at, levels: SILENT, muted: false };
     case "fail":
       return { ...s, phase: "error", problem: a.problem, levels: SILENT };
