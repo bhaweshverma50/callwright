@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from worker.flow.context import Message
@@ -27,6 +28,13 @@ GOODBYE_SYSTEM = (
     "the time if one was given); never repeat what you just said and never promise anything that "
     "was not agreed. Then say goodbye. Speak in the language of the conversation. Plain words "
     "only: no quotes, lists, markdown or emojis."
+)
+BRIEFING_TIMEOUT_S = 5.0
+BRIEFING_SYSTEM = (
+    "A phone call is being handed to a colleague. Write only the words said to that colleague "
+    "before the caller joins: one to three short spoken sentences with what they need to know "
+    "from this conversation. Use only facts from the conversation. Plain words only: no quotes, "
+    "lists, markdown or emojis. Follow these instructions, and never read them out:\n"
 )
 CLASSIFY_TOOL = "choose_category"
 EXTRACT_TOOL = "save_values"
@@ -53,6 +61,24 @@ def transcript(history: Sequence[Message], limit: int = 40) -> str:
     return "\n".join(lines) or "(no conversation yet)"
 
 
+# LiveKit runs a request in a task that inherits this, and reports its failure from that task.
+_side_request: ContextVar[bool] = ContextVar("side_request", default=False)
+
+
+def is_side_request() -> bool:
+    """Whether the running code belongs to a request made here, beside the conversation. Each has
+    its own fallback, so its failure must not end the call as a failed reply does."""
+    return _side_request.get()
+
+
+def _ask(llm: Any, **request: Any) -> Any:
+    token = _side_request.set(True)
+    try:
+        return llm.chat(**request)
+    finally:
+        _side_request.reset(token)
+
+
 async def _forced_call(
     llm: Any,
     system: str,
@@ -71,7 +97,7 @@ async def _forced_call(
     tool = raw_tool(name, description, parameters)
 
     async def run() -> dict[str, Any] | None:
-        stream = llm.chat(chat_ctx=ctx, tools=[tool], tool_choice="required")
+        stream = _ask(llm, chat_ctx=ctx, tools=[tool], tool_choice="required")
         args = ""
         async with stream:
             async for chunk in stream:
@@ -144,6 +170,26 @@ async def extract(
     return result or {}
 
 
+async def briefing(llm: Any, history: Sequence[Message], instructions: str) -> str:
+    """What the person taking over a warm transfer hears (005). Raises when the model fails or
+    is late; the transfer then says a stock line."""
+    from livekit.agents import llm as lk_llm
+
+    ctx = lk_llm.ChatContext.empty()
+    ctx.add_message(role="system", content=BRIEFING_SYSTEM + instructions)
+    ctx.add_message(role="user", content=transcript(history))
+    return await asyncio.wait_for(_text(_ask(llm, chat_ctx=ctx)), timeout=BRIEFING_TIMEOUT_S)
+
+
+async def _text(stream: Any) -> str:
+    text = ""
+    async with stream:
+        async for chunk in stream:
+            delta = getattr(chunk, "delta", None)
+            text += getattr(delta, "content", None) or ""
+    return " ".join(text.split())
+
+
 async def summarize(llm: Any, history: Sequence[Message], previous: str | None) -> str:
     from livekit.agents import llm as lk_llm
 
@@ -159,7 +205,7 @@ async def summarize(llm: Any, history: Sequence[Message], previous: str | None) 
     ctx.add_message(role="user", content=body)
 
     async def run() -> str:
-        stream = llm.chat(chat_ctx=ctx)
+        stream = _ask(llm, chat_ctx=ctx)
         text = ""
         async with stream:
             async for chunk in stream:
@@ -190,10 +236,5 @@ async def goodbye(
     ctx = lk_llm.ChatContext.empty()
     ctx.add_message(role="system", content=system)
     ctx.add_message(role="user", content=transcript(history, limit=20))
-    stream = llm.chat(chat_ctx=ctx)
-    text = ""
-    async with stream:
-        async for chunk in stream:
-            delta = getattr(chunk, "delta", None)
-            text += getattr(delta, "content", None) or ""
-    return " ".join(text.split()).strip().strip('"').strip()[:GOODBYE_MAX_CHARS]
+    text = await _text(_ask(llm, chat_ctx=ctx))
+    return text.strip('"').strip()[:GOODBYE_MAX_CHARS]

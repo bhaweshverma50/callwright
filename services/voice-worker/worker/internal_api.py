@@ -205,18 +205,20 @@ class InternalApiClient:
             return {}
 
     async def kb_search(self, body: KbSearchRequest, *, timeout_s: float) -> dict[str, Any]:
-        """Search results, or ``{}`` when the API fails. Raises ``TimeoutError`` after
-        ``timeout_s``."""
+        """Search results. Raises ``TimeoutError`` after ``timeout_s`` and
+        :class:`InternalApiError` when the API fails or answers no JSON object."""
         try:
             response = await asyncio.wait_for(
                 self._once("POST", "/knowledge/search", _json(body, sparse=True)), timeout_s
             )
-            data = response.json() if response.status_code == 200 else {}
+            data = response.json() if response.status_code == 200 else None
         except httpx.TimeoutException as exc:
             raise TimeoutError from exc
-        except (httpx.HTTPError, ValueError):
-            return {}
-        return data if isinstance(data, dict) else {}
+        except (httpx.HTTPError, ValueError) as exc:
+            raise InternalApiError(None, type(exc).__name__) from exc
+        if not isinstance(data, dict):
+            raise InternalApiError(response.status_code, "knowledge search failed")
+        return data
 
     async def schedule_callback(
         self, call_id: str, body: CallbackRequest, *, timeout_s: float

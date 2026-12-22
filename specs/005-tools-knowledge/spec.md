@@ -157,7 +157,8 @@ answers with the policy's figure, and the call's tool-call entry lists the passa
    question covered by it, **Then** the agent searches, receives at most 4 passages by
    default, and the search result reaches the agent within 300 ms for 95% of searches.
 2. **Given** the search does not answer within 800 ms, **When** the limit passes, **Then** the
-   agent is told nothing was found and the conversation continues without waiting further.
+   agent is told the search is unavailable (never that nothing was found, which it would repeat
+   to the caller as a fact) and the conversation continues without waiting further.
 3. **Given** no passage is relevant enough, **When** the agent searches, **Then** it is told
    "No relevant information found in the knowledge base" instead of receiving weak matches.
 4. **Given** the attach dialog, **When** it opens, **Then** knowledge bases are grouped into

@@ -23,6 +23,22 @@ SUMMARY_TURNS = 2
 FALLBACK_TURNS = 6
 
 
+def caller_lines(chat_ctx: Any) -> list[Any]:
+    """The caller's messages in a LiveKit chat context (None: no context)."""
+    return [i for i in getattr(chat_ctx, "items", []) if getattr(i, "role", None) == "user"]
+
+
+def spoken_messages(session: Any) -> list[Message]:
+    """What caller and agent said so far on a LiveKit session."""
+    out: list[Message] = []
+    for item in getattr(session.history, "items", []):
+        role = getattr(item, "role", None)
+        text = getattr(item, "text_content", None)
+        if role in ("user", "assistant") and text:
+            out.append((role, str(text)))
+    return out
+
+
 def last_turns(history: Sequence[Message], turns: int) -> list[Message]:
     """The messages of the last ``turns`` caller turns (a turn starts with a user message)."""
     starts = [i for i, (role, _) in enumerate(history) if role == "user"]

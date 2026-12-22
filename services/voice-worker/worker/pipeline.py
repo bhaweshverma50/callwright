@@ -248,11 +248,12 @@ def build_components(
 
 
 def vendor_conn_options(retry_window_s: float = 5.0) -> Any:
-    """Connection options that keep each vendor's retries inside the window (FR-026, T056)."""
+    """Connection options of each vendor (FR-026, T056): one attempt never waits longer than the
+    retry window, so a vendor that hangs does not leave the caller in silence for half a minute."""
     from livekit.agents import APIConnectOptions
     from livekit.agents.voice.agent_session import SessionConnectOptions
 
-    opts = APIConnectOptions(max_retry=2, retry_interval=retry_window_s / 4, timeout=10.0)
+    opts = APIConnectOptions(max_retry=2, retry_interval=retry_window_s / 4, timeout=retry_window_s)
     return SessionConnectOptions(
         stt_conn_options=opts, llm_conn_options=opts, tts_conn_options=opts
     )

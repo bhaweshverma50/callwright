@@ -18,9 +18,10 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from callwright_contract import http_core
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from ulid import ULID
 
@@ -30,7 +31,7 @@ from app.core.db import escape_like
 from app.core.errors import ProblemError, not_found, validation_failed
 from app.core.ids import is_valid_id, new_id
 from app.core.pagination import page_window
-from app.core.secrets import KeyWrapper, delete_secret, get_secret, put_secret
+from app.core.secrets import KeyWrapper, WorkspaceSecret, delete_secret, get_secret, put_secret
 from app.tools.models import Tool
 from app.tools.schemas import CONFIG_MODELS, ToolCreate, ToolSpec, ToolUpdate, with_config_defaults
 from app.tools.validation import Issue, issue, validate_tool
@@ -58,8 +59,12 @@ def name_conflict(names: Iterable[str]) -> ProblemError:
     )
 
 
+def _secret_prefix(tool_id: str) -> str:
+    return f"tool_hdr:{tool_id}:"
+
+
 def _secret_name(tool_id: str) -> str:
-    return f"tool_hdr:{tool_id}:{ULID()}"
+    return f"{_secret_prefix(tool_id)}{ULID()}"
 
 
 async def _store_headers(
@@ -69,25 +74,25 @@ async def _store_headers(
     tool_id: str,
     incoming: list[dict[str, Any]],
     existing: list[dict[str, Any]],
+    *,
+    same_host: bool = True,
 ) -> tuple[list[dict[str, Any]], list[Issue]]:
     """Stored header list for ``incoming``: new secret values are encrypted, a secret header
-    sent without a value keeps its stored secret, and secrets no longer used are deleted."""
+    sent without a value keeps its stored secret, and secrets no longer used are deleted.
+
+    A new value for a stored secret goes under the same ``secret_ref``: published versions hold
+    that ref, so calls on them use the new value too. A ref belongs to one host: when the tool
+    moves to another (``same_host`` false), its secrets move to new refs and the old ones stay for
+    the published versions, whose host must never receive a key entered for the new one."""
     old_secret = [h for h in existing if h.get("secret") and h.get("secret_ref")]
     kept: set[str] = set()
-    created: list[str] = []
+    values: list[tuple[dict[str, Any], str]] = []
     stored: list[dict[str, Any]] = []
     issues: list[Issue] = []
     for i, header in enumerate(incoming):
         name = str(header["name"])
         if not header.get("secret"):
             stored.append({"name": name, "value": header.get("value"), "secret": False})
-            continue
-        value = header.get("value")
-        if value:
-            ref = _secret_name(tool_id)
-            secret = await put_secret(session, wrapper, workspace_id, ref, str(value))
-            created.append(ref)
-            stored.append({"name": name, "secret": True, "secret_ref": ref, "masked_value": secret.masked})
             continue
         match = next(
             (
@@ -97,22 +102,31 @@ async def _store_headers(
             ),
             None,
         ) or next((h for h in old_secret if str(h["name"]).lower() == name.lower()), None)
-        if match is None or match["secret_ref"] in kept:
+        if match is not None and match["secret_ref"] in kept:
+            match = None
+        value = header.get("value")
+        if match is None and not value:
             issues.append(issue(f"/config/headers/{i}/value", "required", "Enter the secret value."))
             continue
-        kept.add(match["secret_ref"])
-        stored.append(
-            {
-                "name": name,
-                "secret": True,
-                "secret_ref": match["secret_ref"],
-                "masked_value": match.get("masked_value"),
-            }
-        )
+        entry = {
+            "name": name,
+            "secret": True,
+            "secret_ref": match["secret_ref"] if match else _secret_name(tool_id),
+            "masked_value": match.get("masked_value") if match else None,
+        }
+        if match is not None and not same_host:
+            kept.add(str(match["secret_ref"]))
+            value = value or await get_secret(session, wrapper, workspace_id, str(match["secret_ref"]))
+            entry["secret_ref"] = _secret_name(tool_id)
+        kept.add(str(entry["secret_ref"]))
+        stored.append(entry)
+        if value:
+            values.append((entry, str(value)))
     if issues:
-        for ref in created:
-            await delete_secret(session, workspace_id, ref)
         return [], issues
+    for entry, value in values:
+        secret = await put_secret(session, wrapper, workspace_id, str(entry["secret_ref"]), value)
+        entry["masked_value"] = secret.masked
     for header in old_secret:
         if header["secret_ref"] not in kept:
             await delete_secret(session, workspace_id, str(header["secret_ref"]))
@@ -120,9 +134,18 @@ async def _store_headers(
 
 
 async def _delete_all_secrets(session: AsyncSession, tool: Tool) -> None:
-    for header in tool.config.get("headers") or []:
-        if header.get("secret") and header.get("secret_ref"):
-            await delete_secret(session, tool.workspace_id, str(header["secret_ref"]))
+    """Every secret of the tool, those only published versions still use included."""
+    await session.execute(
+        delete(WorkspaceSecret).where(
+            WorkspaceSecret.workspace_id == tool.workspace_id,
+            WorkspaceSecret.name.startswith(_secret_prefix(tool.id), autoescape=True),
+        )
+    )
+
+
+def _host(config: Mapping[str, Any]) -> tuple[str, str]:
+    parts = urlsplit(str(config.get("url") or ""))
+    return parts.scheme.lower(), parts.netloc.lower()
 
 
 def public_config(tool: Tool) -> dict[str, Any]:
@@ -185,7 +208,7 @@ async def _config_for_write(
     name: str,
     config: Mapping[str, Any],
     mock_response: str | None,
-    existing_headers: list[dict[str, Any]],
+    existing: Mapping[str, Any],
 ) -> dict[str, Any]:
     issues = validate_tool(tool_type, name, config, mock_response, allow_http=actor.allow_http_webhook)
     if issues:
@@ -193,7 +216,13 @@ async def _config_for_write(
     normalized = normalized_config(tool_type, config)
     if tool_type == "http":
         headers, header_issues = await _store_headers(
-            session, wrapper, actor.workspace_id, tool_id, normalized["headers"], existing_headers
+            session,
+            wrapper,
+            actor.workspace_id,
+            tool_id,
+            normalized["headers"],
+            list(existing.get("headers") or []),
+            same_host=_host(normalized) == _host(existing),
         )
         if header_issues:
             raise validation_failed(header_issues)
@@ -206,7 +235,7 @@ async def create_tool(
 ) -> Tool:
     tool_id = new_id("tool")
     config = await _config_for_write(
-        session, wrapper, actor, tool_id, body.type, body.name, body.config, body.mock_response, []
+        session, wrapper, actor, tool_id, body.type, body.name, body.config, body.mock_response, {}
     )
     tool = Tool(
         id=tool_id,
@@ -278,7 +307,7 @@ async def update_tool(
         name,
         config_in,
         mock,
-        list(tool.config.get("headers") or []),
+        tool.config,
     )
     tool.name = name
     if body.description is not None:

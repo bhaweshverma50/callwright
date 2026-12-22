@@ -57,8 +57,10 @@ async def test_secret_lifecycle(app: FastAPI) -> None:
             tool.id,
             ToolUpdate(config=_config({"name": "X-Key", "secret": True, "value": "rotated-8888"})),
         )
-        new_ref = tool.config["headers"][0]["secret_ref"]
-        assert new_ref != ref and ref not in await _secret_names(session)
+        # Published versions hold the ref: a new value goes under it, so their calls keep working.
+        assert tool.config["headers"][0]["secret_ref"] == ref
+        assert tool.config["headers"][0]["masked_value"] == "****8888"
+        assert await get_secret(session, wrapper, workspace_id, ref) == "rotated-8888"
 
         tool = await service.update_tool(
             session,
@@ -68,7 +70,7 @@ async def test_secret_lifecycle(app: FastAPI) -> None:
             ToolUpdate(config=_config({"name": "X-Key", "secret": False, "value": "plain"})),
         )
         assert tool.config["headers"][0] == {"name": "X-Key", "value": "plain", "secret": False}
-        assert new_ref not in await _secret_names(session)
+        assert ref not in await _secret_names(session)
 
         tool = await service.update_tool(
             session,
@@ -87,3 +89,69 @@ async def test_secret_lifecycle(app: FastAPI) -> None:
         await service.delete_tool(session, actor, tool.id, force=False)
         names = await _secret_names(session)
         assert last_ref not in names and copy_ref in names
+
+
+async def test_a_refused_edit_leaves_stored_secrets_alone(app: FastAPI) -> None:
+    user_id, workspace_id = await make_workspace(app)
+    actor = Actor(workspace_id=workspace_id, user_id=user_id)
+    wrapper = key_wrapper(app.state.settings)
+    async with app.state.db.transaction(workspace_id=workspace_id) as session:
+        existing = {"name": "X-Key", "value": "super-secret-7777", "secret": True}
+        tool = await service.create_tool(
+            session,
+            actor,
+            wrapper,
+            ToolCreate(type="http", name="lookup", description="d", config=_config(existing)),
+        )
+        ref = tool.config["headers"][0]["secret_ref"]
+        _, issues = await service._store_headers(
+            session,
+            wrapper,
+            workspace_id,
+            tool.id,
+            [{"name": "X-Key", "value": "rotated-8888", "secret": True}, {"name": "X-New", "secret": True}],
+            tool.config["headers"],
+        )
+        assert [i["pointer"] for i in issues] == ["/config/headers/1/value"]
+        assert await get_secret(session, wrapper, workspace_id, ref) == "super-secret-7777"
+
+
+async def test_a_new_key_for_another_host_never_reaches_the_published_url(app: FastAPI) -> None:
+    """Published versions keep the old URL: a key meant for another host gets its own ref, and
+    the old key stays for them."""
+    user_id, workspace_id = await make_workspace(app)
+    actor = Actor(workspace_id=workspace_id, user_id=user_id)
+    wrapper = key_wrapper(app.state.settings)
+
+    def config(url: str, value: str | None) -> dict[str, Any]:
+        return {"url": url, "headers": [{"name": "X-Key", "value": value, "secret": True}]}
+
+    async with app.state.db.transaction(workspace_id=workspace_id) as session:
+        tool = await service.create_tool(
+            session,
+            actor,
+            wrapper,
+            ToolCreate(
+                type="http", name="lookup", description="d", config=config("https://a.example.com/x", "key-a")
+            ),
+        )
+        ref_a = tool.config["headers"][0]["secret_ref"]
+        tool = await service.update_tool(
+            session, actor, wrapper, tool.id, ToolUpdate(config=config("https://a.example.com/y", "key-a2"))
+        )
+        assert tool.config["headers"][0]["secret_ref"] == ref_a  # another path on the same host
+        # The URL first and the key in a later save: the ref already moved with the URL.
+        tool = await service.update_tool(
+            session, actor, wrapper, tool.id, ToolUpdate(config=config("https://b.example.com/x", None))
+        )
+        moved = tool.config["headers"][0]["secret_ref"]
+        assert await get_secret(session, wrapper, workspace_id, moved) == "key-a2"
+        tool = await service.update_tool(
+            session, actor, wrapper, tool.id, ToolUpdate(config=config("https://b.example.com/x", "key-b"))
+        )
+        ref_b = tool.config["headers"][0]["secret_ref"]
+        assert ref_b == moved != ref_a
+        assert await get_secret(session, wrapper, workspace_id, ref_a) == "key-a2"
+        assert await get_secret(session, wrapper, workspace_id, ref_b) == "key-b"
+        await service.delete_tool(session, actor, tool.id, force=False)
+        assert not {ref_a, ref_b} & await _secret_names(session)

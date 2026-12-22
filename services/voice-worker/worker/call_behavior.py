@@ -220,6 +220,15 @@ STOCK_GOODBYE = "Thanks for calling. Goodbye."
 # Agent goodbye: when the agent's reply closes the call but it did not call end_call, the worker
 # hangs up this long after that reply finished playing, unless the caller starts speaking.
 GOODBYE_HANGUP_DELAY_S = 2.0
+
+# Said when speech recognition or the language model fails for good, just before the hang-up. It
+# must not read as a goodbye (``ends_with_goodbye``), which would end the call as a normal one.
+# ponytail: English only; a line per agent language when a non-English agent needs it.
+VENDOR_APOLOGY = (
+    "I'm sorry, something went wrong on our side and I can't continue this call. "
+    "Please call again in a few minutes."
+)
+VENDOR_APOLOGY_TIMEOUT_S = 10.0
 _GOODBYE = re.compile(
     r"\b(good[\s-]?bye|bye(\s+now)?|take care"
     r"|have an? (good|great|nice|lovely|wonderful) (day|evening|night|afternoon|weekend|one))\W*$",

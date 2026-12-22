@@ -351,6 +351,28 @@ async def save_flow(
         return flow, agent
 
 
+async def replace_graph(
+    session: AsyncSession,
+    agent: Agent,
+    graph: dict[str, Any],
+    *,
+    user_id: str | None,
+    allow_http_webhook: bool = False,
+) -> Flow | None:
+    """Put a version's graph on the canvas (restore, applied fix). The revision moves on, so an
+    editor still showing the old graph gets a conflict instead of saving over it."""
+    flow = await flow_for_agent(session, agent.id)
+    if flow is None:
+        return None
+    flow.graph = graph
+    flow.revision += 1
+    flow.updated_at = datetime.now(UTC)
+    flow.updated_by = user_id
+    flow.last_validation = await validate_graph(session, agent, graph, allow_http_webhook=allow_http_webhook)
+    await session.flush()
+    return flow
+
+
 @dataclass(frozen=True)
 class Compiled:
     issues: list[dict[str, Any]]
@@ -401,18 +423,22 @@ def flow_block(
 
 
 async def compile_draft(
-    session: AsyncSession, agent_id: str, agent_config: Mapping[str, Any] | None = None
+    session: AsyncSession,
+    agent_id: str,
+    agent_config: Mapping[str, Any] | None = None,
+    graph: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    """The ``config.flow`` block for the current draft (test calls, research R16), or ``None``
-    when the agent has no flow. ``compiled`` is ``None`` while the draft has errors."""
+    """The ``config.flow`` block for ``graph`` (default the canvas; test calls, research R16), or
+    ``None`` when the agent has no flow. ``compiled`` is ``None`` while the graph has errors."""
     flow = await flow_for_agent(session, agent_id)
     if flow is None:
         return None
     agent = await session.get(Agent, agent_id)
     if agent is None:
         return None
-    result = await compile_graph(session, flow, agent, flow.graph, agent_config)
-    block = flow_block(flow, result.compiled)
+    graph = flow.graph if graph is None else graph
+    result = await compile_graph(session, flow, agent, graph, agent_config)
+    block = flow_block(flow, result.compiled, graph)
     if result.compiled is None:
         block["errors"] = sum(1 for i in result.issues if i["severity"] == "error")
     return block

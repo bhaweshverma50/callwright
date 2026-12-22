@@ -126,7 +126,7 @@ async def test_secret_headers_masked_kept_and_replaced(client: httpx.AsyncClient
         )
     ).json()
     assert replaced["config"]["headers"][0]["masked_value"] == "****9999"
-    assert replaced["config"]["headers"][0]["secret_ref"] != header["secret_ref"]
+    assert replaced["config"]["headers"][0]["secret_ref"] == header["secret_ref"]
     missing = check(
         await client.post(
             "/v1/tools",

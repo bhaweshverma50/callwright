@@ -11,18 +11,20 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from livekit.agents import DEFAULT_API_CONNECT_OPTIONS
 from livekit.agents import tts as lk_tts
 
+from tests.flow_support import FlowScript, flow_llm
 from tests.harness.runner import CALL_ID
 from tests.unit.conftest import call_tools, make_runtime
 from worker.adapters.registry import AdapterRegistry
-from worker.call_behavior import DtmfCollector
+from worker.call_behavior import VENDOR_APOLOGY, DtmfCollector
 from worker.control import RuntimeCallControl
 from worker.entry import LiveCall
-from worker.flow import FlowRunner
+from worker.flow import FlowRunner, llm_ops
 from worker.flow.runtime import CallwrightFlowRunner
 from worker.internal_api import InternalApiClient
-from worker.pipeline import OverrideManager, plan_session
+from worker.pipeline import OverrideManager, plan_session, vendor_conn_options
 from worker.settings import WorkerSettings
 
 BASE = "http://api.test/v1/internal"
@@ -319,6 +321,109 @@ async def test_vendor_error_ends_the_call_with_its_diagnostic() -> None:
     assert [(i["event"], i["detail"]) for i in system] == [
         ("vendor_error", "vendor_error:tts/elevenlabs")
     ]
+
+
+@respx.mock
+async def test_the_caller_hears_an_apology_before_a_model_failure_ends_the_call() -> None:
+    respx.post(f"{BASE}/calls/{CALL_ID}/events").mock(return_value=httpx.Response(200, json=OK))
+    call, ctx, session = live_call()
+    said: list[str] = []
+    played = asyncio.Event()
+
+    def say(text: str, **_: Any) -> Any:
+        said.append(text)
+        return played.wait()
+
+    session.say = say  # type: ignore[attr-defined]
+    failure = ev(error=ev(recoverable=False, error="boom"), source=flow_llm(FlowScript()))
+    session.emit("error", failure)
+    await asyncio.sleep(0.02)
+    assert said == [VENDOR_APOLOGY] and not ctx.done.is_set()  # still playing
+    played.set()
+    await asyncio.wait_for(ctx.done.wait(), 2)
+    assert call.control is not None
+    assert call.control.diagnostic == "vendor_error:llm/azure_openai"
+
+
+@respx.mock
+async def test_hanging_up_during_the_apology_keeps_the_failure_on_record() -> None:
+    respx.post(f"{BASE}/calls/{CALL_ID}/events").mock(return_value=httpx.Response(200, json=OK))
+    call, ctx, session = live_call()
+    session.say = lambda text, **_: asyncio.Event().wait()  # type: ignore[attr-defined]
+    session.emit("error", ev(error=ev(recoverable=False, error="x"), source=flow_llm(FlowScript())))
+    await asyncio.sleep(0)
+    call._on_participant_left(ev(identity=call.caller_identity))
+    await asyncio.wait_for(ctx.done.wait(), 2)
+    assert call.control is not None
+    assert call.control.disconnect_reason == "error"
+    assert call.control.diagnostic == "vendor_error:llm/azure_openai"
+
+
+async def test_a_failed_side_request_does_not_end_the_call() -> None:
+    """A briefing, category or summary has its own fallback: only a failed reply ends the call."""
+    from livekit.agents import APIStatusError
+    from livekit.agents import llm as lk_llm
+
+    class Refusing(lk_llm.LLMStream):
+        async def _run(self) -> None:
+            raise APIStatusError("content filter", status_code=400, retryable=False)
+
+    class Model(lk_llm.LLM[Any]):
+        def chat(self, *, chat_ctx: Any, tools: Any = None, **_: Any) -> Any:
+            return Refusing(
+                self, chat_ctx=chat_ctx, tools=tools or [], conn_options=DEFAULT_API_CONNECT_OPTIONS
+            )
+
+    call, _, session = live_call()
+    said: list[str] = []
+    session.say = lambda text, **_: said.append(text) or asyncio.sleep(0)  # type: ignore[attr-defined,func-returns-value]
+    model = Model()
+    model.on("error", lambda e: session.emit("error", ev(error=e, source=model)))
+    with pytest.raises(APIStatusError):
+        await llm_ops.briefing(model, [("user", "Hi")], "Say why they call.")
+    assert await llm_ops.classify(model, [("user", "Hi")], "Route.", [{"name": "a"}]) is None
+    await asyncio.sleep(0.02)
+    assert call.control is not None
+    assert said == [] and not call.control.ending
+    # The same failure on a reply still ends the call.
+    stream = model.chat(chat_ctx=lk_llm.ChatContext.empty())
+    with pytest.raises(APIStatusError):
+        async for _ in stream:
+            pass
+    assert said == [VENDOR_APOLOGY]
+
+
+def test_vendor_attempts_give_up_within_the_retry_window() -> None:
+    options = vendor_conn_options(5.0)
+    for opts in (options.stt_conn_options, options.llm_conn_options, options.tts_conn_options):
+        assert opts.timeout == 5.0
+
+
+async def test_an_inbound_call_transfers_through_its_own_trunk() -> None:
+    call, _, _ = live_call()
+    call.runtime = call.runtime.model_copy(
+        update={"channel": "sip_inbound", "transfer_trunk_id": "ST_own"}
+    )
+    backend = call._transfer_backend()
+    assert backend is not None and backend.trunk_id == "ST_own"
+
+
+async def test_the_transfer_briefing_is_written_from_the_conversation() -> None:
+    from livekit.agents import llm as lk_llm
+
+    call, _, session = live_call()
+    call.runtime = call.runtime.model_copy(update={"channel": "sip_inbound"})
+    history = lk_llm.ChatContext.empty()
+    history.add_message(role="user", content="This is Ana, I need to move my appointment.")
+    model = flow_llm(FlowScript(default_reply="Ana wants to move her appointment."))
+    session.llm, session.history = model, history  # type: ignore[attr-defined]
+    backend = call._transfer_backend()
+    assert backend is not None
+    text = await backend.compose_briefing("Say why the caller is calling.")
+    assert text == "Ana wants to move her appointment."
+    [(sent, _)] = model.requests
+    asked = " ".join(str(i.text_content) for i in sent.items)
+    assert "Say why the caller is calling." in asked and "This is Ana" in asked
 
 
 @respx.mock

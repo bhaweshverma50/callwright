@@ -61,6 +61,8 @@ from worker.call_behavior import (
     SILENCE_CHECK_INS,
     SILENCE_GOODBYE,
     VAD_MIN_SILENCE_S,
+    VENDOR_APOLOGY,
+    VENDOR_APOLOGY_TIMEOUT_S,
     VOICEMAIL_INSTRUCTION,
     VOICEMAIL_TOOL_NAME,
     AsyncioClock,
@@ -71,7 +73,8 @@ from worker.call_behavior import (
     ends_with_goodbye,
 )
 from worker.control import RuntimeCallControl
-from worker.flow import FlowComponents, FlowRunner, FlowRuntimeUnavailable
+from worker.flow import FlowComponents, FlowRunner, FlowRuntimeUnavailable, llm_ops
+from worker.flow.context import spoken_messages
 from worker.flow.runtime import CallwrightFlowRunner
 from worker.internal_api import InternalApiClient
 from worker.language import translate_greeting, translated_greeting_instruction
@@ -211,6 +214,7 @@ class LiveCall:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._extra_tools: list[Any] = list(extra_tools)
         self._extra_instructions = ""
+        self._vendor_failure: str | None = None  # set while the apology plays
         self._goodbye_timer: asyncio.TimerHandle | None = None
         self._teardown: asyncio.Future[None] | None = None
         # The caller's last words (interim or final transcript) and whether voice activity
@@ -355,16 +359,23 @@ class LiveCall:
             assert self.components is not None
             return self.components.tts.synthesize(text)
 
+        async def compose(instructions: str) -> str:
+            return await llm_ops.briefing(
+                self.session.llm, spoken_messages(self.session), instructions
+            )
+
         return LiveKitTransferBackend(
             url=settings.livekit_url,
             api_key=settings.livekit_api_key.get_secret_value(),
             api_secret=settings.livekit_api_secret.get_secret_value(),
             room_name=self.ctx.room.name,
             caller_identity=lambda: self.caller_identity,
-            trunk_id=(runtime.outbound_dial.sip_trunk_id if runtime.outbound_dial else None)
+            trunk_id=runtime.transfer_trunk_id
+            or (runtime.outbound_dial.sip_trunk_id if runtime.outbound_dial else None)
             or settings.sip_outbound_trunk_id
             or None,
             synthesize=synthesize,
+            compose=compose,
         )
 
     async def _on_control_end(self, reason: ControlReason) -> None:
@@ -372,6 +383,8 @@ class LiveCall:
             self._spawn(self.control.hang_up(reason))
 
     def _hang_up_soon(self, reason: DisconnectReason, diagnostic: str | None = None) -> None:
+        if self._vendor_failure is not None:  # a caller who hangs up on the apology
+            reason, diagnostic = "error", self._vendor_failure
         if self.control is not None and not self.control.ending:
             self._spawn(self.control.hang_up(reason, diagnostic=diagnostic))
 
@@ -557,15 +570,31 @@ class LiveCall:
         error = ev.error
         kind, provider = failed_vendor(ev.source, plan)
         recoverable = bool(getattr(error, "recoverable", False))
+        fatal = not recoverable and not llm_ops.is_side_request()
         self.recorder.warning(
             "vendor_retry" if recoverable else diag.VENDOR_ERROR,
             component=kind,
             provider=provider,
             detail=str(getattr(error, "error", error)),
-            level="warning" if recoverable else "error",
+            level="error" if fatal else "warning",
         )
-        if not recoverable:
-            self._hang_up_soon("error", diag.diagnostic(diag.VENDOR_ERROR, kind, provider))
+        if not fatal:
+            return
+        reason = diag.diagnostic(diag.VENDOR_ERROR, kind, provider)
+        if kind == "tts" or self._vendor_failure is not None:
+            self._hang_up_soon("error", reason)
+        else:
+            self._vendor_failure = reason
+            self._spawn(self._apologise_and_hang_up(reason))
+
+    async def _apologise_and_hang_up(self, diagnostic: str) -> None:
+        """The voice still works: tell the caller before the call ends."""
+        try:
+            handle = self.session.say(VENDOR_APOLOGY, allow_interruptions=False)
+            await asyncio.wait_for(handle, VENDOR_APOLOGY_TIMEOUT_S)
+        except Exception as exc:  # the call ends either way
+            log.warning("apology not said on %s: %r", self.call_id, exc)
+        self._hang_up_soon("error", diagnostic)
 
     def _schedule_goodbye(self) -> None:
         """The agent said goodbye: hang up shortly after unless end_call already did or the

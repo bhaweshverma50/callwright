@@ -175,6 +175,8 @@ class RuntimeConfig(RuntimeValues):
     background_audio_url: str | None = None
     caller_join_timeout_s: int = 60
     outbound_dial: OutboundDial | None = None
+    # 005 warm transfers: the outbound trunk of the call's own number.
+    transfer_trunk_id: str | None = None
     heartbeat_interval_s: int = 10
     recording_enabled: bool | None = None
     # 012: the phone caller's saved language.

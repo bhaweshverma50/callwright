@@ -19,6 +19,8 @@ features. Instead of importing them (which would invert the build order, archite
   ``409 agent_in_use``. Registered by 010.
 * ``register_duplicate_hook(fn)``: called by ``agents.service.duplicate_agent`` after the copy
   is written, in the same transaction (004 copies the flow draft).
+* ``register_restore_hook(fn)``: called by ``agents.service.restore`` after the restored version
+  is recorded, in the same transaction (004 puts the version's graph back on the canvas).
 
 Flow-node overrides (004): every per-node model, voice or STT override MUST be validated with
 ``agents.validation.validate_override(path, value)``, which uses the same ``controls`` range table
@@ -37,6 +39,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agents.models import Agent
 
 Issue = dict[str, str]
 
@@ -83,17 +87,33 @@ class DuplicateContext:
     source_agent_id: str
     new_agent_id: str
     config: Mapping[str, Any]
+    allow_http_webhook: bool = False
+
+
+@dataclass(frozen=True)
+class RestoreContext:
+    """``config`` is the restored version's, ``version_id`` the new version's."""
+
+    session: AsyncSession
+    agent: Agent
+    config: Mapping[str, Any]
+    version_id: str
+    published: bool
+    user_id: str | None
+    allow_http_webhook: bool = False
 
 
 Validator = Callable[[HookContext], HookIssues | Awaitable[HookIssues]]
 SnapshotResolver = Callable[[HookContext], Any]
 UsageChecker = Callable[[UsageContext], list[Attachment] | Awaitable[list[Attachment]]]
 DuplicateHook = Callable[[DuplicateContext], Awaitable[None] | None]
+RestoreHook = Callable[[RestoreContext], Awaitable[None] | None]
 
 _validators: dict[str, list[Validator]] = {}
 _resolvers: dict[str, SnapshotResolver] = {}
 _usage_checkers: list[UsageChecker] = []
 _duplicate_hooks: list[DuplicateHook] = []
+_restore_hooks: list[RestoreHook] = []
 
 # Snapshot-only blocks: written by resolvers into versions, never accepted on a draft save.
 SNAPSHOT_ONLY_BLOCKS = frozenset({"tools", "knowledge"})
@@ -119,6 +139,11 @@ def register_usage_checker(fn: UsageChecker) -> None:
 def register_duplicate_hook(fn: DuplicateHook) -> None:
     if fn not in _duplicate_hooks:
         _duplicate_hooks.append(fn)
+
+
+def register_restore_hook(fn: RestoreHook) -> None:
+    if fn not in _restore_hooks:
+        _restore_hooks.append(fn)
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -156,6 +181,11 @@ async def run_usage_checkers(ctx: UsageContext) -> list[Attachment]:
 
 async def run_duplicate_hooks(ctx: DuplicateContext) -> None:
     for fn in list(_duplicate_hooks):
+        await _maybe_await(fn(ctx))
+
+
+async def run_restore_hooks(ctx: RestoreContext) -> None:
+    for fn in list(_restore_hooks):
         await _maybe_await(fn(ctx))
 
 

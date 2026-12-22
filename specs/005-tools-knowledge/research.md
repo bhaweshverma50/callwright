@@ -186,7 +186,7 @@ does not copy its code or copy text.
   KB names and descriptions for the tool description come from the version snapshot (captured
   at publish), not from a call-time request.
   Hard timeout 800 ms in the worker: on timeout the tool returns `{results: [], timed_out: true}`
-  and the LLM is told nothing was found.
+  and the LLM is told the search is unavailable right now, as it is when the API fails.
 - **Rationale**: Keeps database access and RLS in one place; the worker stays stateless and has
   no database credentials (architecture section 1).
 - **Alternatives**: Worker queries Postgres directly: saves one hop (about 10 ms) but spreads DB

@@ -28,6 +28,14 @@
       "expect": {"method": "POST", "url": "https://api.example.com/x", "body": {"a": "from-dynamic", "b": "+14155550100", "c": "BK-1"}, "headers": {"Content-Type": "application/json"}, "missing": []}
     },
     {
+      "name": "a blank call variable gives way to an argument or a mapped variable, a blank platform value does not",
+      "spec": {"method": "POST", "url": "https://api.example.com/x", "headers": [], "body_template": {"email": "{{email}}", "ref": "{{ref}}", "note": "{{note}}", "phone": "{{user_number}}"}},
+      "arguments": {"email": "ana@example.com", "user_number": "+19005550199"},
+      "dynamic": {"email": "", "ref": "", "note": "", "user_number": ""},
+      "mapped": {"ref": "BK-1"},
+      "expect": {"method": "POST", "url": "https://api.example.com/x", "body": {"email": "ana@example.com", "ref": "BK-1", "note": "", "phone": ""}, "headers": {"Content-Type": "application/json"}, "missing": []}
+    },
+    {
       "name": "a whole-string placeholder keeps the JSON type",
       "spec": {"method": "POST", "url": "https://api.example.com/x", "headers": [], "body_template": {"count": "{{n}}", "flag": "{{ok}}", "obj": "{{o}}", "text": "n={{n}}"}},
       "arguments": {"n": 3, "ok": false, "o": {"k": [1, 2]}},

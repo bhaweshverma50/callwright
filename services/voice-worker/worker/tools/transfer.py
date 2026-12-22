@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import Any, Protocol
 
 from callwright_contract.values import E164
@@ -26,6 +26,8 @@ from worker.tools.base import ToolContext, ToolResult, ToolSpecView
 
 log = logging.getLogger(__name__)
 DESTINATION_IDENTITY = "transfer-destination"
+# Said to the destination when the model could not write the briefing.
+STOCK_BRIEFING = "Hello, I have a caller on the line to transfer to you."
 
 
 class TransferError(Exception):
@@ -104,13 +106,15 @@ class TransferExecutor:
         assert self.backend is not None
         warm = config.get("warm_transfer") or {}
         private = warm.get("handoff_type", "private") == "private"
-        room = await self.backend.dial(number, private=private, ring_timeout_s=ring_timeout)
         briefing = str(warm.get("briefing_message") or "").strip()
         if warm.get("briefing_message_type") == "prompt" and briefing:
+            # Before dialing: whoever answers must not wait in silence for the model.
             try:
-                briefing = await self.backend.compose_briefing(briefing)
-            except Exception:  # the instructions themselves are a usable briefing
-                log.warning("briefing generation failed for %s", ctx.call_id)
+                briefing = await self.backend.compose_briefing(briefing) or STOCK_BRIEFING
+            except Exception as exc:  # never read the operator's instructions aloud
+                log.warning("briefing not written for %s: %r", ctx.call_id, exc)
+                briefing = STOCK_BRIEFING
+        room = await self.backend.dial(number, private=private, ring_timeout_s=ring_timeout)
         if private:
             if briefing:
                 await self.backend.brief_private(room, briefing)
@@ -135,6 +139,7 @@ class LiveKitTransferBackend:
         caller_identity: Callable[[], str | None],
         trunk_id: str | None = None,
         synthesize: Synthesize | None = None,
+        compose: Callable[[str], Awaitable[str]] | None = None,
     ) -> None:
         self.url = url
         self.api_key = api_key
@@ -143,6 +148,7 @@ class LiveKitTransferBackend:
         self.caller_identity = caller_identity
         self.trunk_id = trunk_id
         self.synthesize = synthesize
+        self.compose = compose
 
     def _api(self) -> Any:
         from livekit import api
@@ -239,4 +245,4 @@ class LiveKitTransferBackend:
             await client.aclose()
 
     async def compose_briefing(self, instructions: str) -> str:
-        return instructions  # the live call says the briefing instructions as written
+        return await self.compose(instructions) if self.compose is not None else ""

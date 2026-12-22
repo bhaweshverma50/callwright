@@ -27,6 +27,9 @@ async def test_inbound_call_is_admitted_with_numbers(
     assert runtime["channel"] == "sip_inbound" and runtime["direction"] == "inbound"
     assert runtime["from_number"] == "+14085550123" and runtime["to_number"] == number["e164"]
     assert runtime["agent_id"] == agent
+    # A warm transfer dials out through the called number's own trunk.
+    [(trunk,)] = owner_sql("select lk_outbound_trunk_id from phone_numbers where id = %s", (number["id"],))
+    assert trunk and runtime["transfer_trunk_id"] == trunk
     assert runtime["config"]["call_behavior"]["ring_duration_ms"] == 3000
     row = owner_sql(
         "select channel, from_number, to_number, phone_number_id, status, route_detail "
