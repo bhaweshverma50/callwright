@@ -368,7 +368,7 @@ async def test_a_failed_side_request_does_not_end_the_call() -> None:
         async def _run(self) -> None:
             raise APIStatusError("content filter", status_code=400, retryable=False)
 
-    class Model(lk_llm.LLM):
+    class Model(lk_llm.LLM[Any]):
         def chat(self, *, chat_ctx: Any, tools: Any = None, **_: Any) -> Any:
             return Refusing(
                 self, chat_ctx=chat_ctx, tools=tools or [], conn_options=DEFAULT_API_CONNECT_OPTIONS
