@@ -234,7 +234,9 @@ async def apply(
 
         graph = (config.get("flow") or {}).get("graph") if isinstance(config.get("flow"), dict) else None
         if isinstance(graph, dict):
-            flow_row = await flows.replace_graph(session, agent, copy.deepcopy(graph), user_id=user_id)
+            flow_row = await flows.replace_graph(
+                session, agent, copy.deepcopy(graph), user_id=user_id, allow_http_webhook=True
+            )
             if flow_row is not None and publish:
                 flow_row.last_published_version_id = version.id
 

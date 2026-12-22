@@ -486,7 +486,9 @@ async def restore(
             agent.pinned_version_id = version.id
         await session.flush()
         await hooks.run_restore_hooks(
-            hooks.RestoreContext(session, agent, version.config, version.id, publish_now, user_id)
+            hooks.RestoreContext(
+                session, agent, version.config, version.id, publish_now, user_id, allow_http_webhook
+            )
         )
         return RestoreOutcome(agent, version, result.warnings, result.publish_blockers)
 
@@ -545,7 +547,9 @@ async def snapshot_for_test(session: AsyncSession, agent_id: str) -> AgentVersio
     """
     with tracer.start_as_current_span("agents.snapshot_for_test"):
         agent = await lock_agent(session, agent_id)
-        resolved = await _resolve_for(session, agent, agent.draft_config)
+        # Drafts restored or duplicated before ``_own_draft`` existed may still hold a flow block.
+        draft = _own_draft(agent.draft_config) if agent.type == "flow" else agent.draft_config
+        resolved = await _resolve_for(session, agent, draft)
         digest = content_hash(resolved)
         existing = await _draft_version_if_same(session, agent, digest) or await find_by_hash(
             session, agent.id, digest
@@ -553,7 +557,7 @@ async def snapshot_for_test(session: AsyncSession, agent_id: str) -> AgentVersio
         if existing is not None:
             return existing
         result = await validate_config(
-            agent.type, agent.draft_config, agent.id, session=session, workspace_id=agent.workspace_id
+            agent.type, draft, agent.id, session=session, workspace_id=agent.workspace_id
         )
         return await insert_version(
             session,
@@ -677,6 +681,7 @@ async def duplicate_agent(
             source_agent_id=source.id,
             new_agent_id=saved.agent.id,
             config=result.normalized_config,
+            allow_http_webhook=actor.allow_http_webhook,
         )
     )
     return saved

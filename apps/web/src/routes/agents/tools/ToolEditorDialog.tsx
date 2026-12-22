@@ -256,7 +256,8 @@ export function ToolEditorDialog({
                 <Info className="mt-0.5 size-4 shrink-0 text-accent-text" aria-hidden />
                 <p>
                   Used by {tool.usage_count} {tool.usage_count === 1 ? "agent" : "agents"}. Their drafts pick up your changes; published versions keep
-                  the definition they were published with until you publish again. A new secret value applies to both right away.
+                  the definition they were published with until you publish again. A new secret value applies to both right away, unless you also
+                  change the URL to another host.
                 </p>
               </div>
             )}

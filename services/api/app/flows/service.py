@@ -352,7 +352,12 @@ async def save_flow(
 
 
 async def replace_graph(
-    session: AsyncSession, agent: Agent, graph: dict[str, Any], *, user_id: str | None
+    session: AsyncSession,
+    agent: Agent,
+    graph: dict[str, Any],
+    *,
+    user_id: str | None,
+    allow_http_webhook: bool = False,
 ) -> Flow | None:
     """Put a version's graph on the canvas (restore, applied fix). The revision moves on, so an
     editor still showing the old graph gets a conflict instead of saving over it."""
@@ -363,7 +368,7 @@ async def replace_graph(
     flow.revision += 1
     flow.updated_at = datetime.now(UTC)
     flow.updated_by = user_id
-    flow.last_validation = await validate_graph(session, agent, graph)
+    flow.last_validation = await validate_graph(session, agent, graph, allow_http_webhook=allow_http_webhook)
     await session.flush()
     return flow
 

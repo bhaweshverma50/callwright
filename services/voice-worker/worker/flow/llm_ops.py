@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from typing import Any
 
 from worker.flow.context import Message
@@ -60,6 +61,24 @@ def transcript(history: Sequence[Message], limit: int = 40) -> str:
     return "\n".join(lines) or "(no conversation yet)"
 
 
+# LiveKit runs a request in a task that inherits this, and reports its failure from that task.
+_side_request: ContextVar[bool] = ContextVar("side_request", default=False)
+
+
+def is_side_request() -> bool:
+    """Whether the running code belongs to a request made here, beside the conversation. Each has
+    its own fallback, so its failure must not end the call as a failed reply does."""
+    return _side_request.get()
+
+
+def _ask(llm: Any, **request: Any) -> Any:
+    token = _side_request.set(True)
+    try:
+        return llm.chat(**request)
+    finally:
+        _side_request.reset(token)
+
+
 async def _forced_call(
     llm: Any,
     system: str,
@@ -78,7 +97,7 @@ async def _forced_call(
     tool = raw_tool(name, description, parameters)
 
     async def run() -> dict[str, Any] | None:
-        stream = llm.chat(chat_ctx=ctx, tools=[tool], tool_choice="required")
+        stream = _ask(llm, chat_ctx=ctx, tools=[tool], tool_choice="required")
         args = ""
         async with stream:
             async for chunk in stream:
@@ -159,7 +178,7 @@ async def briefing(llm: Any, history: Sequence[Message], instructions: str) -> s
     ctx = lk_llm.ChatContext.empty()
     ctx.add_message(role="system", content=BRIEFING_SYSTEM + instructions)
     ctx.add_message(role="user", content=transcript(history))
-    return await asyncio.wait_for(_text(llm.chat(chat_ctx=ctx)), timeout=BRIEFING_TIMEOUT_S)
+    return await asyncio.wait_for(_text(_ask(llm, chat_ctx=ctx)), timeout=BRIEFING_TIMEOUT_S)
 
 
 async def _text(stream: Any) -> str:
@@ -186,7 +205,7 @@ async def summarize(llm: Any, history: Sequence[Message], previous: str | None) 
     ctx.add_message(role="user", content=body)
 
     async def run() -> str:
-        stream = llm.chat(chat_ctx=ctx)
+        stream = _ask(llm, chat_ctx=ctx)
         text = ""
         async with stream:
             async for chunk in stream:
@@ -217,5 +236,5 @@ async def goodbye(
     ctx = lk_llm.ChatContext.empty()
     ctx.add_message(role="system", content=system)
     ctx.add_message(role="user", content=transcript(history, limit=20))
-    text = await _text(llm.chat(chat_ctx=ctx))
+    text = await _text(_ask(llm, chat_ctx=ctx))
     return text.strip('"').strip()[:GOODBYE_MAX_CHARS]

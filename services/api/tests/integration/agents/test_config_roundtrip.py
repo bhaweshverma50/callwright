@@ -64,7 +64,7 @@ def non_default(agent_type: str, upload_key: str) -> dict[str, Any]:
         },
         "tool_ids": ["tool_01", "tool_02"],
         "kb_ids": ["kb_01"],
-        "flow": {"flow_id": "flw_x", "graph": {"nodes": []}} if agent_type == "flow" else None,
+        "flow": None,  # a flow agent's graph is stored on its flow (004), never in the draft
         "evals": {"enabled": ["intent"]},
     }
 

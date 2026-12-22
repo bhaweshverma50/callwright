@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import httpx
+from fastapi import FastAPI
 
+from app.agents import service as agents
+from app.flows import service as flows
 from tests.agent_helpers import save as save_agent
 from tests.conftest import Account
 from tests.flow_helpers import clinic, create_flow, save
+from tests.runtime_support import owner_sql
 
 
 async def test_publish_refuses_errors_and_stale_revisions(
@@ -155,3 +159,43 @@ async def test_duplicating_a_version_copies_its_canvas(client: httpx.AsyncClient
     agent_id = copied.json()["id"]
     canvas = (await client.get(f"/v1/agents/{agent_id}/flow", headers=account.headers)).json()
     assert canvas["graph"]["nodes"][1]["label"] == "First label"
+
+
+async def test_test_calls_follow_the_canvas_on_agents_restored_before_the_fix(
+    client: httpx.AsyncClient, account: Account, app: FastAPI
+) -> None:
+    """Older restores left a compiled flow in the draft, which hid later canvas edits."""
+    flow, version_id = await _published(client, account, "First label")
+    owner_sql(
+        "update agents set draft_config = draft_config || jsonb_build_object('flow', "
+        "(select config->'flow' from agent_versions where id = %s)) where id = %s",
+        (version_id, flow["agent_id"]),
+    )
+    async with app.state.db.transaction(workspace_id=account.workspace_id) as session:
+        version = await agents.snapshot_for_test(session, flow["agent_id"])
+        assert version.config["flow"]["graph"]["nodes"][1]["label"] == "Changed later"
+
+
+async def test_a_restored_http_webhook_is_valid_where_http_is_allowed(
+    client: httpx.AsyncClient, account: Account, app: FastAPI
+) -> None:
+    flow = (await create_flow(client, account))["flow"]
+    g = clinic()
+    async with app.state.db.transaction(workspace_id=account.workspace_id) as session:
+        agent = await agents.get_agent(session, flow["agent_id"])
+        webhook = {"method": "POST", "url": "http://hooks.example.com/x"}
+        g["nodes"].append(
+            {
+                "id": "n_webhook1",
+                "type": "webhook",
+                "label": "Hook",
+                "position": {"x": 0, "y": 900},
+                "config": {"request": webhook},
+            }
+        )
+        codes = {}
+        for allowed in (False, True):
+            row = await flows.replace_graph(session, agent, g, user_id=None, allow_http_webhook=allowed)
+            assert row is not None
+            codes[allowed] = {i["code"] for i in row.last_validation["issues"]}
+        assert codes[False] - codes[True], codes

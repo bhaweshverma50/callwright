@@ -87,6 +87,7 @@ class DuplicateContext:
     source_agent_id: str
     new_agent_id: str
     config: Mapping[str, Any]
+    allow_http_webhook: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,7 @@ class RestoreContext:
     version_id: str
     published: bool
     user_id: str | None
+    allow_http_webhook: bool = False
 
 
 Validator = Callable[[HookContext], HookIssues | Awaitable[HookIssues]]

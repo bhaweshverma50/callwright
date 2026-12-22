@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from livekit.agents import DEFAULT_API_CONNECT_OPTIONS
 from livekit.agents import tts as lk_tts
 
 from tests.flow_support import FlowScript, flow_llm
@@ -20,7 +21,7 @@ from worker.adapters.registry import AdapterRegistry
 from worker.call_behavior import VENDOR_APOLOGY, DtmfCollector
 from worker.control import RuntimeCallControl
 from worker.entry import LiveCall
-from worker.flow import FlowRunner
+from worker.flow import FlowRunner, llm_ops
 from worker.flow.runtime import CallwrightFlowRunner
 from worker.internal_api import InternalApiClient
 from worker.pipeline import OverrideManager, plan_session, vendor_conn_options
@@ -342,6 +343,54 @@ async def test_the_caller_hears_an_apology_before_a_model_failure_ends_the_call(
     await asyncio.wait_for(ctx.done.wait(), 2)
     assert call.control is not None
     assert call.control.diagnostic == "vendor_error:llm/azure_openai"
+
+
+@respx.mock
+async def test_hanging_up_during_the_apology_keeps_the_failure_on_record() -> None:
+    respx.post(f"{BASE}/calls/{CALL_ID}/events").mock(return_value=httpx.Response(200, json=OK))
+    call, ctx, session = live_call()
+    session.say = lambda text, **_: asyncio.Event().wait()  # type: ignore[attr-defined]
+    session.emit("error", ev(error=ev(recoverable=False, error="x"), source=flow_llm(FlowScript())))
+    await asyncio.sleep(0)
+    call._on_participant_left(ev(identity=call.caller_identity))
+    await asyncio.wait_for(ctx.done.wait(), 2)
+    assert call.control is not None
+    assert call.control.disconnect_reason == "error"
+    assert call.control.diagnostic == "vendor_error:llm/azure_openai"
+
+
+async def test_a_failed_side_request_does_not_end_the_call() -> None:
+    """A briefing, category or summary has its own fallback: only a failed reply ends the call."""
+    from livekit.agents import APIStatusError
+    from livekit.agents import llm as lk_llm
+
+    class Refusing(lk_llm.LLMStream):
+        async def _run(self) -> None:
+            raise APIStatusError("content filter", status_code=400, retryable=False)
+
+    class Model(lk_llm.LLM):
+        def chat(self, *, chat_ctx: Any, tools: Any = None, **_: Any) -> Any:
+            return Refusing(
+                self, chat_ctx=chat_ctx, tools=tools or [], conn_options=DEFAULT_API_CONNECT_OPTIONS
+            )
+
+    call, _, session = live_call()
+    said: list[str] = []
+    session.say = lambda text, **_: said.append(text) or asyncio.sleep(0)  # type: ignore[attr-defined,func-returns-value]
+    model = Model()
+    model.on("error", lambda e: session.emit("error", ev(error=e, source=model)))
+    with pytest.raises(APIStatusError):
+        await llm_ops.briefing(model, [("user", "Hi")], "Say why they call.")
+    assert await llm_ops.classify(model, [("user", "Hi")], "Route.", [{"name": "a"}]) is None
+    await asyncio.sleep(0.02)
+    assert call.control is not None
+    assert said == [] and not call.control.ending
+    # The same failure on a reply still ends the call.
+    stream = model.chat(chat_ctx=lk_llm.ChatContext.empty())
+    with pytest.raises(APIStatusError):
+        async for _ in stream:
+            pass
+    assert said == [VENDOR_APOLOGY]
 
 
 def test_vendor_attempts_give_up_within_the_retry_window() -> None:

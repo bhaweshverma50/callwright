@@ -214,7 +214,7 @@ class LiveCall:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._extra_tools: list[Any] = list(extra_tools)
         self._extra_instructions = ""
-        self._apologised = False
+        self._vendor_failure: str | None = None  # set while the apology plays
         self._goodbye_timer: asyncio.TimerHandle | None = None
         self._teardown: asyncio.Future[None] | None = None
         # The caller's last words (interim or final transcript) and whether voice activity
@@ -383,6 +383,8 @@ class LiveCall:
             self._spawn(self.control.hang_up(reason))
 
     def _hang_up_soon(self, reason: DisconnectReason, diagnostic: str | None = None) -> None:
+        if self._vendor_failure is not None:  # a caller who hangs up on the apology
+            reason, diagnostic = "error", self._vendor_failure
         if self.control is not None and not self.control.ending:
             self._spawn(self.control.hang_up(reason, diagnostic=diagnostic))
 
@@ -568,20 +570,21 @@ class LiveCall:
         error = ev.error
         kind, provider = failed_vendor(ev.source, plan)
         recoverable = bool(getattr(error, "recoverable", False))
+        fatal = not recoverable and not llm_ops.is_side_request()
         self.recorder.warning(
             "vendor_retry" if recoverable else diag.VENDOR_ERROR,
             component=kind,
             provider=provider,
             detail=str(getattr(error, "error", error)),
-            level="warning" if recoverable else "error",
+            level="error" if fatal else "warning",
         )
-        if recoverable:
+        if not fatal:
             return
         reason = diag.diagnostic(diag.VENDOR_ERROR, kind, provider)
-        if kind == "tts" or self._apologised:
+        if kind == "tts" or self._vendor_failure is not None:
             self._hang_up_soon("error", reason)
         else:
-            self._apologised = True
+            self._vendor_failure = reason
             self._spawn(self._apologise_and_hang_up(reason))
 
     async def _apologise_and_hang_up(self, diagnostic: str) -> None:

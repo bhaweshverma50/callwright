@@ -216,6 +216,8 @@ class LiveFlowServices:
             if len(allowed) > 1:
                 routing = self.call.run.render(spec.get("routing_instructions"))
                 picked = await self.classify(routing, [{"name": n} for n in allowed])
+            # No answer in time: the first number, as before. A wrong team can pass the caller on;
+            # a transfer that never happens cannot.
             arguments["destination"] = picked or (allowed[0] if allowed else "")
         view = ToolSpecView(None, "transfer_call", f"transfer_{node_id}", "Transfer", dict(spec))
         result = await executor.execute(view, arguments, replace(base.ctx, say=self._say_line))

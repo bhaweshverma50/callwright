@@ -63,7 +63,9 @@ async def restore_flow(ctx: agent_hooks.RestoreContext) -> None:
     graph = graph_of(ctx.config)
     if graph is None:
         return
-    flow = await service.replace_graph(ctx.session, ctx.agent, graph, user_id=ctx.user_id)
+    flow = await service.replace_graph(
+        ctx.session, ctx.agent, graph, user_id=ctx.user_id, allow_http_webhook=ctx.allow_http_webhook
+    )
     if flow is not None and ctx.published:
         flow.last_published_version_id = ctx.version_id
         await ctx.session.flush()
@@ -87,7 +89,9 @@ async def duplicate_flow(ctx: agent_hooks.DuplicateContext) -> None:
         updated_at=now,
     )
     if agent is not None:
-        copy_.last_validation = await service.validate_graph(ctx.session, agent, copy_.graph)
+        copy_.last_validation = await service.validate_graph(
+            ctx.session, agent, copy_.graph, allow_http_webhook=ctx.allow_http_webhook
+        )
     ctx.session.add(copy_)
     await ctx.session.flush()
 
