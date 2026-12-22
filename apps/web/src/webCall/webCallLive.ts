@@ -9,6 +9,8 @@ import { DTMF_CODES, type AgentActivity, type MicCheck, type WebCallDriver } fro
 import { type Latency } from "../components";
 
 const AGENT_JOIN_TIMEOUT_MS = 20_000;
+/** Joining the room gives up here (LiveKit down or unreachable) instead of spinning forever. */
+const ROOM_CONNECT_TIMEOUT_MS = 20_000;
 
 /** Confirms microphone access without creating anything server side (FR-047). */
 export async function checkMicrophone(): Promise<MicCheck> {
@@ -134,7 +136,24 @@ function liveDriver(createSession: WebCallDriver["createSession"]): WebCallDrive
         finish(reason === lk.DisconnectReason.CLIENT_INITIATED ? "user_hangup" : "connection_lost");
       });
 
-      await room.connect(session.server_url, session.participant_token);
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          room.connect(session.server_url, session.participant_token),
+          new Promise<never>((_, reject) => {
+            connectTimer = setTimeout(() => reject(new Error("Joining the call room timed out.")), ROOM_CONNECT_TIMEOUT_MS);
+          }),
+        ]);
+      } catch (e) {
+        // The caller reports a failed join; no "ended" from the disconnect below.
+        hungUp = true;
+        room.unregisterTextStreamHandler("lk.transcription");
+        offLatency();
+        void room.disconnect();
+        throw e;
+      } finally {
+        clearTimeout(connectTimer);
+      }
       // The call is live once the room is joined. Publishing the microphone negotiates with the
       // server and can take seconds, so it runs alongside; a failure ends the call.
       room.localParticipant.setMicrophoneEnabled(true).catch((e: unknown) => {

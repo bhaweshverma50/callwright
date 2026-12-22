@@ -117,6 +117,13 @@ export const CONNECTION_FAILED: CallProblem = {
   detail: "The call server did not answer. Try again; calls are charged only once they connect.",
 };
 
+/** The room opened but the agent never joined or spoke (worker down, or still starting). */
+export const AGENT_NO_ANSWER: CallProblem = {
+  kind: "connection",
+  title: "The agent did not pick up",
+  detail: "Some call servers may still be starting. Try again in a moment; calls that never connect are not charged.",
+};
+
 /** Turns a failed session request into words the operator can act on. */
 export function problemFromError(e: unknown): CallProblem {
   if (!isApiError(e)) return { kind: "network", title: "Could not start the call", detail: problemMessage(e) };

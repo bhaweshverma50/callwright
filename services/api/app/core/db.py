@@ -53,6 +53,9 @@ def is_transaction_pooler(raw: str | URL) -> bool:
     return url.port == TRANSACTION_POOLER_PORT
 
 
+CONNECT_TIMEOUT_S = 10
+
+
 def async_engine_args(raw: str) -> tuple[URL, dict[str, Any]]:
     """The asyncpg URL and ``connect_args`` for an app or admin engine."""
     url = _with_driver(raw, "asyncpg")
@@ -63,9 +66,11 @@ def async_engine_args(raw: str) -> tuple[URL, dict[str, Any]]:
     query.pop("sslmode", None)
     query.pop("pgbouncer", None)
     url = url.set(query=query)
-    connect_args: dict[str, Any] = {}
+    # A stopped database (hosted Cloud SQL asleep) fails in seconds, not asyncpg's default 60 s,
+    # so the request can answer 503 waking_up (app/core/db_waker.py).
+    connect_args: dict[str, Any] = {"timeout": CONNECT_TIMEOUT_S}
     if pooled:
-        connect_args = {
+        connect_args |= {
             "statement_cache_size": 0,
             "prepared_statement_cache_size": 0,
             "prepared_statement_name_func": lambda: f"__asyncpg_{uuid.uuid4().hex}__",

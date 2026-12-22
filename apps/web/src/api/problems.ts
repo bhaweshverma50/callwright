@@ -65,6 +65,8 @@ export function problemMessage(err: unknown, recordKind = "record"): string {
   if (err.status === 422) return "Some fields need attention.";
   if (err.status === 401) return "Your session ended. Sign in again to continue.";
   if (err.status === 403) return "You do not have access to this.";
+  if (err.status === 502 || err.status === 503 || err.status === 504)
+    return "Callwright is starting up or briefly unavailable. Try again in a few seconds.";
   if (err.status >= 500) {
     return p.trace_id
       ? `Something went wrong on our side. If it keeps happening, contact support with reference ${p.trace_id}.`

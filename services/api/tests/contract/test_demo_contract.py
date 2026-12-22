@@ -55,8 +55,13 @@ async def test_each_visitor_gets_a_few_calls_an_hour(
 ) -> None:
     clinic = runtime.versions.add_agent(account.workspace_id)
     switch_on(app, account.workspace_id, f"clinic={clinic.agent_id}", per_hour=2)
-    for _ in range(2):
+    # Attempts that never connect (servers waking, agent never joined) do not use the quota.
+    for _ in range(3):
         assert check(await client.post(URL, json={"agent": "clinic"})).status_code == 201
+    for _ in range(2):
+        started = check(await client.post(URL, json={"agent": "clinic"}))
+        assert started.status_code == 201
+        owner_sql("update calls set connected_at = now() where id = %s", (started.json()["call_id"],))
     limited = check(await client.post(URL, json={"agent": "clinic"}))
     assert limited.status_code == 429
     assert limited.json()["code"] == "rate_limited" and int(limited.headers["Retry-After"]) > 0

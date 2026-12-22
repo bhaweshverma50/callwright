@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.db import async_engine_args, is_transaction_pooler, migration_url, sync_engine_url
+from app.core.db import (
+    CONNECT_TIMEOUT_S,
+    async_engine_args,
+    is_transaction_pooler,
+    migration_url,
+    sync_engine_url,
+)
 
 POOLED = "postgresql://callwright_app.abcd:pw@aws-0-ap-south-1.pooler.supabase.com:6543/postgres"
 SESSION = "postgresql://postgres.abcd:pw@aws-0-ap-south-1.pooler.supabase.com:5432/postgres"
@@ -38,7 +44,7 @@ def test_direct_urls_keep_asyncpg_defaults() -> None:
     url, args = async_engine_args("postgres://u:p@db.abcd.supabase.co:5432/postgres?pgbouncer=false")
     assert url.drivername == "postgresql+asyncpg"
     assert "pgbouncer" not in url.query
-    assert args == {}
+    assert args == {"timeout": CONNECT_TIMEOUT_S}
 
 
 def test_sync_url_uses_psycopg_and_sslmode() -> None:

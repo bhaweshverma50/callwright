@@ -12,6 +12,7 @@ import { Button, Field, FormAlert, Input } from "../../components";
 import { mmss, useCooldown } from "../../lib/useCooldown";
 import { AuthLayout } from "./AuthLayout";
 import { GoogleButton } from "./GoogleButton";
+import { SlowHint } from "./ServerStatus";
 import { demoHints } from "../../lib/demoHints";
 import { rememberSignIn } from "../../lib/lastSignIn";
 import { LastUsed } from "./LastUsed";
@@ -172,6 +173,7 @@ export function Login() {
             Sign in
           </Button>
         </LastUsed>
+        <SlowHint pending={login.isPending} />
       </form>
 
       <GoogleButton next={params.get("next") ? next : undefined} />

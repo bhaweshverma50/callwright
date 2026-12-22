@@ -22,6 +22,16 @@ function GoogleMark() {
   );
 }
 
+function Separator() {
+  return (
+    <div className="flex items-center gap-3 text-[12px] text-fg-3" role="separator">
+      <span className="h-px flex-1 bg-line" />
+      or
+      <span className="h-px flex-1 bg-line" />
+    </div>
+  );
+}
+
 /**
  * "Continue with Google" for the sign-in and register pages (also how new accounts are made with
  * Google). Shown only when the API says it is on. Starts the flow and sends the browser to Google;
@@ -36,14 +46,20 @@ export function GoogleButton({ next }: { next?: string }) {
       window.location.assign(authorization_url);
     },
   });
+  // While the server answers (cold start), hold the button's place instead of popping it in later.
+  if (config.isPending)
+    return (
+      <div className="mt-6 flex flex-col gap-4">
+        <Separator />
+        <Button type="button" variant="secondary" size="lg" className="w-full" pending icon={<GoogleMark />}>
+          Continue with Google
+        </Button>
+      </div>
+    );
   if (!config.data?.google_signin) return null;
   return (
     <div className="mt-6 flex flex-col gap-4">
-      <div className="flex items-center gap-3 text-[12px] text-fg-3" role="separator">
-        <span className="h-px flex-1 bg-line" />
-        or
-        <span className="h-px flex-1 bg-line" />
-      </div>
+      <Separator />
       {start.error && <FormAlert>{problemMessage(start.error)}</FormAlert>}
       <LastUsed method="google">
         <Button

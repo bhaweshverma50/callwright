@@ -43,4 +43,13 @@ describe("home page playground", () => {
     expect(await screen.findByRole("figure", { name: /Sample call/ })).toBeInTheDocument();
     expect(screen.queryByRole("radiogroup", { name: "Scenario" })).not.toBeInTheDocument();
   });
+
+  it("shows an error with a retry when the demo list fails to load", async () => {
+    server.use(http.get(demoUrl, () => HttpResponse.json({ title: "boom" }, { status: 500 })));
+    renderApp("/");
+    expect(await screen.findByText("Couldn't reach the server")).toBeInTheDocument();
+    server.use(http.get(demoUrl, () => HttpResponse.json({ agents: ["loan"] })));
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Take the bank's call" })).toBeInTheDocument();
+  });
 });

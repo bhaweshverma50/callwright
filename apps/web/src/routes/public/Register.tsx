@@ -10,6 +10,7 @@ import { startSession } from "../../api/session";
 import { Button, Field, FormAlert, Input } from "../../components";
 import { AuthLayout } from "./AuthLayout";
 import { GoogleButton } from "./GoogleButton";
+import { SlowHint } from "./ServerStatus";
 import { MIN_PASSWORD, PasswordStrength } from "./PasswordStrength";
 import { demoHints } from "../../lib/demoHints";
 import { AUTH_PAGES, DASHBOARD_PATH } from "../../lib/paths";
@@ -180,6 +181,7 @@ export function Register() {
         >
           Create account
         </Button>
+        <SlowHint pending={signUp.isPending} />
         <p className="text-[12px] leading-relaxed text-fg-3">
           By creating an account you accept the{" "}
           <Link to="/terms" className="text-fg-2 underline underline-offset-2 hover:text-fg">
