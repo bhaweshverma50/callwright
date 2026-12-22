@@ -13,16 +13,17 @@ import pytest
 import respx
 from livekit.agents import tts as lk_tts
 
+from tests.flow_support import FlowScript, flow_llm
 from tests.harness.runner import CALL_ID
 from tests.unit.conftest import call_tools, make_runtime
 from worker.adapters.registry import AdapterRegistry
-from worker.call_behavior import DtmfCollector
+from worker.call_behavior import VENDOR_APOLOGY, DtmfCollector
 from worker.control import RuntimeCallControl
 from worker.entry import LiveCall
 from worker.flow import FlowRunner
 from worker.flow.runtime import CallwrightFlowRunner
 from worker.internal_api import InternalApiClient
-from worker.pipeline import OverrideManager, plan_session
+from worker.pipeline import OverrideManager, plan_session, vendor_conn_options
 from worker.settings import WorkerSettings
 
 BASE = "http://api.test/v1/internal"
@@ -319,6 +320,61 @@ async def test_vendor_error_ends_the_call_with_its_diagnostic() -> None:
     assert [(i["event"], i["detail"]) for i in system] == [
         ("vendor_error", "vendor_error:tts/elevenlabs")
     ]
+
+
+@respx.mock
+async def test_the_caller_hears_an_apology_before_a_model_failure_ends_the_call() -> None:
+    respx.post(f"{BASE}/calls/{CALL_ID}/events").mock(return_value=httpx.Response(200, json=OK))
+    call, ctx, session = live_call()
+    said: list[str] = []
+    played = asyncio.Event()
+
+    def say(text: str, **_: Any) -> Any:
+        said.append(text)
+        return played.wait()
+
+    session.say = say  # type: ignore[attr-defined]
+    failure = ev(error=ev(recoverable=False, error="boom"), source=flow_llm(FlowScript()))
+    session.emit("error", failure)
+    await asyncio.sleep(0.02)
+    assert said == [VENDOR_APOLOGY] and not ctx.done.is_set()  # still playing
+    played.set()
+    await asyncio.wait_for(ctx.done.wait(), 2)
+    assert call.control is not None
+    assert call.control.diagnostic == "vendor_error:llm/azure_openai"
+
+
+def test_vendor_attempts_give_up_within_the_retry_window() -> None:
+    options = vendor_conn_options(5.0)
+    for opts in (options.stt_conn_options, options.llm_conn_options, options.tts_conn_options):
+        assert opts.timeout == 5.0
+
+
+async def test_an_inbound_call_transfers_through_its_own_trunk() -> None:
+    call, _, _ = live_call()
+    call.runtime = call.runtime.model_copy(
+        update={"channel": "sip_inbound", "transfer_trunk_id": "ST_own"}
+    )
+    backend = call._transfer_backend()
+    assert backend is not None and backend.trunk_id == "ST_own"
+
+
+async def test_the_transfer_briefing_is_written_from_the_conversation() -> None:
+    from livekit.agents import llm as lk_llm
+
+    call, _, session = live_call()
+    call.runtime = call.runtime.model_copy(update={"channel": "sip_inbound"})
+    history = lk_llm.ChatContext.empty()
+    history.add_message(role="user", content="This is Ana, I need to move my appointment.")
+    model = flow_llm(FlowScript(default_reply="Ana wants to move her appointment."))
+    session.llm, session.history = model, history  # type: ignore[attr-defined]
+    backend = call._transfer_backend()
+    assert backend is not None
+    text = await backend.compose_briefing("Say why the caller is calling.")
+    assert text == "Ana wants to move her appointment."
+    [(sent, _)] = model.requests
+    asked = " ".join(str(i.text_content) for i in sent.items)
+    assert "Say why the caller is calling." in asked and "This is Ana" in asked
 
 
 @respx.mock

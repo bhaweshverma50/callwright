@@ -256,8 +256,14 @@ async def insert_version(
     return version
 
 
+def _own_draft(config: Mapping[str, Any]) -> dict[str, Any]:
+    """What an agent row stores as its draft. A flow agent's graph lives on its flow row only: a
+    copy here would be compiled into later versions instead of the canvas."""
+    return {**draft_part(config), "flow": None}
+
+
 def apply_draft(agent: Agent, config: dict[str, Any], version: AgentVersion) -> None:
-    agent.draft_config = draft_part(config)
+    agent.draft_config = _own_draft(config)
     agent.draft_version_id = version.id
     agent.draft_revision = agent.draft_revision + 1
     agent.language = str(config.get("language") or agent.language)
@@ -290,7 +296,7 @@ async def _write_new_agent(
         name=name,
         type=agent_type,
         language=str(normalized["language"]),
-        draft_config=draft_part(normalized),
+        draft_config=_own_draft(normalized),
         draft_revision=1,
         draft_version_id=version_id,
         pinned_version_id=None,
@@ -399,6 +405,8 @@ async def update_draft(
         check_revision(agent, expected_revision)
         if config is None:
             config = deep_merge(agent.draft_config, patch or {})
+        if agent.type == "flow":
+            config = _own_draft(config)
         previous = agent.draft_config.get("llm") or {}
         result = await _validated(
             session,
@@ -477,6 +485,9 @@ async def restore(
         if publish_now:
             agent.pinned_version_id = version.id
         await session.flush()
+        await hooks.run_restore_hooks(
+            hooks.RestoreContext(session, agent, version.config, version.id, publish_now, user_id)
+        )
         return RestoreOutcome(agent, version, result.warnings, result.publish_blockers)
 
 
@@ -636,7 +647,9 @@ async def duplicate_agent(
     with its own version 1 (FR-020). History and live status are not copied."""
     source = await get_agent(session, agent_id)
     config = (
-        (await get_for_agent(session, source.id, version_id)).config if version_id else source.draft_config
+        (await get_for_agent(session, source.id, version_id)).config
+        if version_id
+        else _own_draft(source.draft_config)
     )
     if name is None:
         name = source.name[: NAME_MAX - len(COPY_SUFFIX)].rstrip() + COPY_SUFFIX
@@ -663,7 +676,7 @@ async def duplicate_agent(
             workspace_id=actor.workspace_id,
             source_agent_id=source.id,
             new_agent_id=saved.agent.id,
-            config=saved.agent.draft_config,
+            config=result.normalized_config,
         )
     )
     return saved

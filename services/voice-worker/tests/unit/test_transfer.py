@@ -11,8 +11,9 @@ from worker.tools.transfer import TransferError
 
 
 class FakeTransfer:
-    def __init__(self, *, answer: bool = True, refer_ok: bool = True) -> None:
+    def __init__(self, *, answer: bool = True, refer_ok: bool = True, writes: bool = True) -> None:
         self.answer = answer
+        self.writes = writes
         self.refer_ok = refer_ok
         self.log: list[tuple[str, Any]] = []
 
@@ -35,6 +36,8 @@ class FakeTransfer:
 
     async def compose_briefing(self, instructions: str) -> str:
         self.log.append(("compose", instructions))
+        if not self.writes:
+            raise RuntimeError("model unavailable")
         return "Caller Ana wants to move her appointment."
 
 
@@ -116,6 +119,28 @@ async def test_warm_public_briefs_in_the_call_with_a_written_line() -> None:
     await h.tools.dispatch("transfer", {})
     assert ("compose", "Summarise why the caller is calling.") in backend.log
     assert h.backend.said == ["Please hold.", "Caller Ana wants to move her appointment."]
+
+
+async def test_private_briefing_is_written_before_dialing() -> None:
+    warm = {
+        **STATIC,
+        "transfer_type": "warm",
+        "warm_transfer": {
+            "handoff_type": "private",
+            "briefing_message_type": "prompt",
+            "briefing_message": "Summarise why the caller is calling.",
+        },
+    }
+    backend = FakeTransfer()
+    h = make([tool("transfer_call", "transfer", warm)], transfer_backend=backend)
+    await h.tools.dispatch("transfer", {})
+    # Written first: the person who answers must not wait in silence for the model.
+    assert [step for step, _ in backend.log] == ["compose", "dial", "brief", "move"]
+    failing = FakeTransfer(writes=False)
+    h = make([tool("transfer_call", "transfer", warm)], transfer_backend=failing)
+    await h.tools.dispatch("transfer", {})
+    [briefing] = [text for step, (_, text) in failing.log[2:3] if step == "brief"]
+    assert "Summarise" not in briefing and "transfer" in briefing
 
 
 async def test_ring_timeout_returns_to_the_llm() -> None:

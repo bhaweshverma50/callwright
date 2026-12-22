@@ -2,8 +2,10 @@
 
 Calls ``POST /v1/internal/knowledge/search`` over the call's keep-alive client with a hard 800 ms
 timeout. Results reach the LLM as numbered passages with their source and page, under 4,000
-characters; nothing found (or a timeout) reads "No relevant information ...". The event records
-the kb ids, result count, top score, chunk ids, timeout and embedding cache hit.
+characters; nothing found reads "No relevant information ...". A timeout or a failed API call is a
+tool error instead, so the agent never tells a caller that an answer does not exist because the
+search was down. The event records the kb ids, result count, top score, chunk ids, timeout and
+embedding cache hit.
 """
 
 from __future__ import annotations
@@ -14,12 +16,16 @@ from typing import Any
 
 from callwright_contract.protocol import KB_DEFAULT_TOP_K, KB_QUERY_MAX_CHARS, KbSearchRequest
 
-from worker.internal_api import InternalApiClient
+from worker.internal_api import InternalApiClient, InternalApiError
 from worker.tools.base import ToolContext, ToolResult, ToolSpecView
 
 TIMEOUT_S = 0.8
 MAX_CHARS = 4000
 NOTHING_FOUND = "No relevant information was found in the knowledge base."
+UNAVAILABLE = (
+    "The knowledge base could not be searched right now. Do not say the information does not "
+    "exist: tell the caller you cannot check it at the moment, and offer to try again."
+)
 
 
 def description(knowledge: Sequence[Mapping[str, Any]]) -> str:
@@ -98,6 +104,9 @@ class KbSearchExecutor:
                 data = await self.api.kb_search(body, timeout_s=self.timeout_s)
         except TimeoutError:
             kb["timed_out"] = True
+            return ToolResult.error("timeout", UNAVAILABLE, kb=kb)
+        except InternalApiError:
+            return ToolResult.error("unavailable", UNAVAILABLE, kb=kb)
         results = list(data.get("results") or [])
         kb.update(
             result_count=len(results),

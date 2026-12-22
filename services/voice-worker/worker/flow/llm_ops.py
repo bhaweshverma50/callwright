@@ -28,6 +28,13 @@ GOODBYE_SYSTEM = (
     "was not agreed. Then say goodbye. Speak in the language of the conversation. Plain words "
     "only: no quotes, lists, markdown or emojis."
 )
+BRIEFING_TIMEOUT_S = 5.0
+BRIEFING_SYSTEM = (
+    "A phone call is being handed to a colleague. Write only the words said to that colleague "
+    "before the caller joins: one to three short spoken sentences with what they need to know "
+    "from this conversation. Use only facts from the conversation. Plain words only: no quotes, "
+    "lists, markdown or emojis. Follow these instructions, and never read them out:\n"
+)
 CLASSIFY_TOOL = "choose_category"
 EXTRACT_TOOL = "save_values"
 
@@ -144,6 +151,26 @@ async def extract(
     return result or {}
 
 
+async def briefing(llm: Any, history: Sequence[Message], instructions: str) -> str:
+    """What the person taking over a warm transfer hears (005). Raises when the model fails or
+    is late; the transfer then says a stock line."""
+    from livekit.agents import llm as lk_llm
+
+    ctx = lk_llm.ChatContext.empty()
+    ctx.add_message(role="system", content=BRIEFING_SYSTEM + instructions)
+    ctx.add_message(role="user", content=transcript(history))
+    return await asyncio.wait_for(_text(llm.chat(chat_ctx=ctx)), timeout=BRIEFING_TIMEOUT_S)
+
+
+async def _text(stream: Any) -> str:
+    text = ""
+    async with stream:
+        async for chunk in stream:
+            delta = getattr(chunk, "delta", None)
+            text += getattr(delta, "content", None) or ""
+    return " ".join(text.split())
+
+
 async def summarize(llm: Any, history: Sequence[Message], previous: str | None) -> str:
     from livekit.agents import llm as lk_llm
 
@@ -190,10 +217,5 @@ async def goodbye(
     ctx = lk_llm.ChatContext.empty()
     ctx.add_message(role="system", content=system)
     ctx.add_message(role="user", content=transcript(history, limit=20))
-    stream = llm.chat(chat_ctx=ctx)
-    text = ""
-    async with stream:
-        async for chunk in stream:
-            delta = getattr(chunk, "delta", None)
-            text += getattr(delta, "content", None) or ""
-    return " ".join(text.split()).strip().strip('"').strip()[:GOODBYE_MAX_CHARS]
+    text = await _text(llm.chat(chat_ctx=ctx))
+    return text.strip('"').strip()[:GOODBYE_MAX_CHARS]

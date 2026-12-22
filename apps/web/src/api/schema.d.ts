@@ -5039,6 +5039,8 @@ export interface components {
             caller_join_timeout_s: number;
             /** @description Set by 010-channels for `sip_outbound` calls; the worker dials this. */
             outbound_dial?: null | components["schemas"]["OutboundDial"];
+            /** @description The outbound trunk of the call's own phone number (010); a warm transfer (005) dials its destination through it. Null when the call has no number of ours. */
+            transfer_trunk_id?: string | null;
             /** @default 10 */
             heartbeat_interval_s: number;
             /** @description Effective recording setting resolved at admission from the agent version's `advanced.recording` override (002) and the workspace's `recording_default` (001). Informational for the worker: the API starts egress only when true; the worker never records. */

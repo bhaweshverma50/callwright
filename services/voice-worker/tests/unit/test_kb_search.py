@@ -1,5 +1,5 @@
-"""kb_search on calls (005 T072): 800 ms timeout gives empty results, "No relevant information"
-text, the 4,000-character cap and the event's kb fields."""
+"""kb_search on calls (005 T072): a timeout or API failure reads as unavailable, "No relevant
+information" only for an answered search, the 4,000-character cap and the event's kb fields."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 
 from tests.unit.tool_support import make
-from worker.tools.kb_search import MAX_CHARS, NOTHING_FOUND, format_passages
+from worker.tools.kb_search import MAX_CHARS, NOTHING_FOUND, UNAVAILABLE, format_passages
 
 KNOWLEDGE = [{"kb_id": "kb_1", "name": "Clinic FAQ", "description": "refunds"}]
 
@@ -73,12 +73,22 @@ async def test_nothing_found() -> None:
     assert await h.tools.dispatch("kb_search", {"query": "parking"}) == NOTHING_FOUND
 
 
-async def test_timeout_returns_empty() -> None:
+async def test_timeout_says_the_search_is_unavailable() -> None:
     h = make([], knowledge=KNOWLEDGE, api_handler=api([result(1)], delay=0.2))
     h.tools.executors["kb_search"].timeout_s = 0.05  # type: ignore[attr-defined]
     payload = await h.tools.dispatch("kb_search", {"query": "refund"})
-    assert payload == NOTHING_FOUND
-    assert h.events()[0]["kb"]["timed_out"] is True
+    assert json.loads(payload) == {"error": "timeout", "message": UNAVAILABLE}
+    [event] = h.events()
+    assert event["error_code"] == "timeout" and event["kb"]["timed_out"] is True
+
+
+async def test_an_api_failure_says_the_search_is_unavailable() -> None:
+    # "Nothing found" would make the agent tell the caller a fact does not exist.
+    h = make([], knowledge=KNOWLEDGE, api_handler=lambda _request: httpx.Response(503))
+    payload = await h.tools.dispatch("kb_search", {"query": "refund"})
+    assert json.loads(payload) == {"error": "unavailable", "message": UNAVAILABLE}
+    [event] = h.events()
+    assert event["error_code"] == "unavailable" and event["kb"]["timed_out"] is False
 
 
 def test_character_cap() -> None:

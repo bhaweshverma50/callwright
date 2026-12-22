@@ -70,6 +70,10 @@ class OutboundDial:
 class OutboundDialProvider(Protocol):
     async def dial_spec(self, session: AsyncSession, call: Any) -> OutboundDial | None: ...
 
+    async def trunk_id(self, session: AsyncSession, call: Any) -> str | None:
+        """The outbound trunk of the call's own number (warm transfers dial through it)."""
+        ...
+
 
 class CallerLanguagePort(Protocol):
     async def start(

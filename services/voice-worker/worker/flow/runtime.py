@@ -44,7 +44,14 @@ from worker.call_behavior import STOCK_GOODBYE, ends_with_goodbye
 from worker.flow import FlowComponents, llm_ops
 from worker.flow import nodes as _handlers  # noqa: F401  (registers the node handlers)
 from worker.flow.compiled import TaskSection, load_compiled
-from worker.flow.context import BackgroundSummarizer, Message, handoff, known_facts
+from worker.flow.context import (
+    BackgroundSummarizer,
+    Message,
+    caller_lines,
+    handoff,
+    known_facts,
+    spoken_messages,
+)
 from worker.flow.events import FlowEvents
 from worker.flow.executor import FlowRun, WebhookResult
 from worker.flow.nodes.end import generates as end_generates
@@ -69,6 +76,7 @@ GREETING_WAIT_S = 20.0
 GOODBYE_TIMEOUT_S = 4.0
 GOODBYE_AFTER_PLAYOUT_S = 1.5
 REPLY_PLAYOUT_WAIT_S = 30.0
+TURN_CONFIRM_WAIT_S = 10.0
 IGNORED = "Ignored: the call already moved to another step this turn."
 
 
@@ -204,7 +212,11 @@ class LiveFlowServices:
         arguments: dict[str, Any] = {}
         if spec.get("routing_type") == "dynamic":
             allowed = [str(n) for n in spec.get("allowed_numbers") or []]
-            arguments["destination"] = allowed[0] if allowed else ""
+            picked = None
+            if len(allowed) > 1:
+                routing = self.call.run.render(spec.get("routing_instructions"))
+                picked = await self.classify(routing, [{"name": n} for n in allowed])
+            arguments["destination"] = picked or (allowed[0] if allowed else "")
         view = ToolSpecView(None, "transfer_call", f"transfer_{node_id}", "Transfer", dict(spec))
         result = await executor.execute(view, arguments, replace(base.ctx, say=self._say_line))
         return not result.is_error
@@ -324,16 +336,7 @@ class FlowCall:
             self.components.on_timing("transition_llm_ms", round(float(ttft) * 1000))
 
     def history(self) -> list[Message]:
-        session = self.session
-        if session is None:
-            return []
-        out: list[Message] = []
-        for item in getattr(session.history, "items", []):
-            role = getattr(item, "role", None)
-            text = getattr(item, "text_content", None)
-            if role in ("user", "assistant") and text:
-                out.append((role, str(text)))
-        return out
+        return spoken_messages(self.session) if self.session is not None else []
 
     async def _summarize(self, history: Sequence[Message], previous: str | None) -> str:
         llm = getattr(self.session, "llm", None)
@@ -575,11 +578,13 @@ def flow_agent_classes() -> tuple[type[Any], type[Any]]:
             self.node_id = node_id
             self.node = call.run.node(node_id)
             self.initial = initial
-            self.rounds = 0
             self.completed = False
             node = self.node
             strategy = "inherit" if rebuild else node["context_strategy"]
             ctx, extra = call.node_chat_ctx(strategy, chat_ctx)
+            # Caller lines before this node; the ones after it are its rounds.
+            self.lines_before = len(caller_lines(ctx))
+            self.rounds = 0
             instructions = call.run.render(node.get("instructions"))
             self.task = TaskSection.of(node["task"]) if node.get("task") else None
             task = self.task
@@ -718,14 +723,15 @@ def flow_agent_classes() -> tuple[type[Any], type[Any]]:
 
         async def llm_node(self, chat_ctx: Any, tools: list[Any], model_settings: Any) -> Any:
             """A task node that reached its maximum caller rounds completes with what it has
-            instead of replying (FR-012)."""
+            instead of replying (FR-012). LiveKit also runs this early, on a line the caller may
+            still be adding to, and cancels it when they go on: rounds are therefore counted from
+            the conversation, and the task completes only once the line is part of the call."""
             task = self.task
-            items = getattr(chat_ctx, "items", [])
-            if task is not None and items and getattr(items[-1], "role", None) == "user":
-                self.rounds += 1
+            lines = caller_lines(chat_ctx)
+            self.rounds = len(lines) - self.lines_before
             if task is not None and not self.completed and self.rounds >= task.max_rounds:
-                self.completed = True
                 call = self.call
+                await self._confirmed(lines[-1].id)
                 schema = dict(task.json_schema)
                 values = await call.services.extract(
                     call.run.render(self.node.get("instructions")), schema
@@ -738,6 +744,13 @@ def flow_agent_classes() -> tuple[type[Any], type[Any]]:
             async for chunk in super().llm_node(chat_ctx, tools, model_settings):
                 self.call.reply_text += _chunk_text(chunk)
                 yield chunk
+
+        async def _confirmed(self, line_id: str) -> None:
+            # ponytail: polls; LiveKit has no awaitable for "this turn was confirmed".
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(TURN_CONFIRM_WAIT_S):
+                    while all(i.id != line_id for i in caller_lines(self.session.history)):
+                        await asyncio.sleep(0.02)
 
     class FlowStepAgent(base):  # type: ignore[misc]
         """Runs non-conversational nodes, then hands over to the node the chain lands on."""

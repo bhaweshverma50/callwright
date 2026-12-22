@@ -491,6 +491,7 @@ def runtime_config(
     signer: ObjectSigner | None = None,
     ambience_bucket: str | None = None,
     outbound_dial: Mapping[str, Any] | None = None,
+    transfer_trunk_id: str | None = None,
 ) -> dict[str, Any]:
     """Contract ``RuntimeConfig`` for the worker (calls.yaml)."""
     config = dict(snapshot.config)
@@ -515,6 +516,7 @@ def runtime_config(
         variables={k: str(v) for k, v in (call.dynamic_variables or {}).items()},
         background_audio_url=background_url,
         outbound_dial=OutboundDial(**outbound_dial) if outbound_dial else None,
+        transfer_trunk_id=transfer_trunk_id,
         recording_enabled=call.recording_enabled,
     ).model_dump(mode="json")
 
@@ -566,8 +568,8 @@ async def _claim_existing(
         if snapshot is None:
             raise ProblemError(409, "call_not_claimable", "Call is closed", "The call has no agent version.")
         outbound: Mapping[str, Any] | None = None
+        provider = registry.outbound_dial
         if call.channel == "sip_outbound":
-            provider = registry.outbound_dial
             dial = await provider.dial_spec(session, call) if provider is not None else None
             if dial is None:
                 await lifecycle.fail_unconnected(
@@ -601,6 +603,7 @@ async def _claim_existing(
             signer=registry.signer,
             ambience_bucket=ambience_bucket,
             outbound_dial=outbound,
+            transfer_trunk_id=await provider.trunk_id(session, call) if provider is not None else None,
         )
         runtime["caller_language"] = await registry.caller_language.start(
             session, call, runtime["language_options"]

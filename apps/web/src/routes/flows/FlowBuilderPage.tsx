@@ -126,6 +126,16 @@ function Builder({ agent, initial, catalogs }: { agent: AgentDetail; initial: Fl
     return false;
   }, [agent.id, changedKeys, draft, live, nameError, qc, settings, validation]);
 
+  /** Show what the server has now: after a conflict, and after a restore put another graph on the canvas. */
+  const loadLatest = async () => {
+    const [fresh, agentFresh] = await Promise.all([fetchFlowByAgent(agent.id), live.refetch()]);
+    qc.setQueryData(flowKeys.byAgent(agent.id), fresh);
+    draft.resetTo(fresh);
+    if (agentFresh.data) settings.resetTo(agentFresh.data);
+    validation.setResult(fresh.last_validation);
+    setSelection(EMPTY_SELECTION);
+  };
+
   useSaveShortcut(save, !draft.saving && dirty);
 
   const locked = proposal !== null;
@@ -431,9 +441,9 @@ function Builder({ agent, initial, catalogs }: { agent: AgentDetail; initial: Fl
         agent={detail}
         revision={settings.base.revision}
         dirty={dirty}
-        onRestored={(r) => {
-          settings.resetTo(r.agent);
+        onRestored={() => {
           setHistory(false);
+          void loadLatest();
         }}
       />
       <Dialog
@@ -449,10 +459,7 @@ function Builder({ agent, initial, catalogs }: { agent: AgentDetail; initial: Fl
               variant="primary"
               icon={<RefreshCw aria-hidden />}
               onClick={async () => {
-                const [fresh, agentFresh] = await Promise.all([fetchFlowByAgent(agent.id), live.refetch()]);
-                draft.resetTo(fresh);
-                if (agentFresh.data) settings.resetTo(agentFresh.data);
-                validation.setResult(fresh.last_validation);
+                await loadLatest();
                 setConflict(null);
               }}
             >

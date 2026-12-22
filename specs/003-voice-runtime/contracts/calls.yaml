@@ -181,6 +181,11 @@ components:
           oneOf:
             - type: 'null'
             - $ref: '#/components/schemas/OutboundDial'
+        transfer_trunk_id:
+          type: [string, 'null']
+          description: >
+            The outbound trunk of the call's own phone number (010); a warm transfer (005) dials its
+            destination through it. Null when the call has no number of ours.
         heartbeat_interval_s:
           type: integer
           default: 10

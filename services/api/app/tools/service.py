@@ -71,23 +71,19 @@ async def _store_headers(
     existing: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[Issue]]:
     """Stored header list for ``incoming``: new secret values are encrypted, a secret header
-    sent without a value keeps its stored secret, and secrets no longer used are deleted."""
+    sent without a value keeps its stored secret, and secrets no longer used are deleted.
+
+    A new value for a stored secret goes under the same ``secret_ref``: published versions hold
+    that ref, so calls on them use the new value too."""
     old_secret = [h for h in existing if h.get("secret") and h.get("secret_ref")]
     kept: set[str] = set()
-    created: list[str] = []
+    values: list[tuple[dict[str, Any], str]] = []
     stored: list[dict[str, Any]] = []
     issues: list[Issue] = []
     for i, header in enumerate(incoming):
         name = str(header["name"])
         if not header.get("secret"):
             stored.append({"name": name, "value": header.get("value"), "secret": False})
-            continue
-        value = header.get("value")
-        if value:
-            ref = _secret_name(tool_id)
-            secret = await put_secret(session, wrapper, workspace_id, ref, str(value))
-            created.append(ref)
-            stored.append({"name": name, "secret": True, "secret_ref": ref, "masked_value": secret.masked})
             continue
         match = next(
             (
@@ -97,22 +93,27 @@ async def _store_headers(
             ),
             None,
         ) or next((h for h in old_secret if str(h["name"]).lower() == name.lower()), None)
-        if match is None or match["secret_ref"] in kept:
+        if match is not None and match["secret_ref"] in kept:
+            match = None
+        value = header.get("value")
+        if match is None and not value:
             issues.append(issue(f"/config/headers/{i}/value", "required", "Enter the secret value."))
             continue
-        kept.add(match["secret_ref"])
-        stored.append(
-            {
-                "name": name,
-                "secret": True,
-                "secret_ref": match["secret_ref"],
-                "masked_value": match.get("masked_value"),
-            }
-        )
+        entry = {
+            "name": name,
+            "secret": True,
+            "secret_ref": match["secret_ref"] if match else _secret_name(tool_id),
+            "masked_value": match.get("masked_value") if match else None,
+        }
+        kept.add(str(entry["secret_ref"]))
+        stored.append(entry)
+        if value:
+            values.append((entry, str(value)))
     if issues:
-        for ref in created:
-            await delete_secret(session, workspace_id, ref)
         return [], issues
+    for entry, value in values:
+        secret = await put_secret(session, wrapper, workspace_id, str(entry["secret_ref"]), value)
+        entry["masked_value"] = secret.masked
     for header in old_secret:
         if header["secret_ref"] not in kept:
             await delete_secret(session, workspace_id, str(header["secret_ref"]))

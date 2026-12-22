@@ -33,7 +33,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agent_versions.canonical import content_hash
 from app.agents import service as agents
 from app.agents.models import Agent
-from app.agents.versions import draft_part
 from app.core.config import Settings
 from app.core.errors import ProblemError
 from app.core.secrets import key_wrapper
@@ -229,19 +228,14 @@ async def apply(
         raise refused("config_changed")
 
     # The editor shows what was applied: the draft (and a flow agent's graph).
-    draft = {k: v for k, v in draft_part(config).items() if k != "flow"}
-    agents.apply_draft(agent, draft, version)
+    agents.apply_draft(agent, config, version)
     if is_flow:
         from app.flows import service as flows
 
-        flow_row = await flows.flow_for_agent(session, agent.id)
         graph = (config.get("flow") or {}).get("graph") if isinstance(config.get("flow"), dict) else None
-        if flow_row is not None and isinstance(graph, dict):
-            flow_row.graph = copy.deepcopy(graph)
-            flow_row.revision += 1
-            flow_row.updated_at = datetime.now(UTC)
-            flow_row.updated_by = user_id
-            if publish:
+        if isinstance(graph, dict):
+            flow_row = await flows.replace_graph(session, agent, copy.deepcopy(graph), user_id=user_id)
+            if flow_row is not None and publish:
                 flow_row.last_published_version_id = version.id
 
     now = datetime.now(UTC)

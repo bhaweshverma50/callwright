@@ -26,6 +26,7 @@ import httpx
 
 from callwright_contract import url_guard
 from callwright_contract.values import ToolErrorCode
+from callwright_contract.variables import BUILTIN_VARIABLES
 
 PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}")
 WHOLE = re.compile(r"^\s*\{\{\s*([A-Za-z_][A-Za-z0-9_.]*)\s*\}\}\s*$")
@@ -41,7 +42,9 @@ _MISSING = object()
 
 class Variables:
     """Lookup in order: dynamic variables, arguments, mapped variables (R6). Call variables come
-    first so the model can never override a platform value such as ``user_number`` (016 FR-022)."""
+    first so the model can never override a platform value such as ``user_number`` (016 FR-022). A
+    declared variable that nobody filled in is blank: an argument or a mapped variable with that
+    name is used instead. A blank platform value stays blank."""
 
     def __init__(
         self,
@@ -53,10 +56,15 @@ class Variables:
         self.missing: list[str] = []
 
     def get(self, name: str) -> Any:
+        blank: Any = _MISSING
         for source in self.sources:
             value = _dig(source, name)
-            if value is not _MISSING:
+            if value == "" and source is self.sources[0] and name not in BUILTIN_VARIABLES:
+                blank = value
+            elif value is not _MISSING:
                 return value
+        if blank is not _MISSING:
+            return blank
         if name not in self.missing:
             self.missing.append(name)
         return _MISSING
